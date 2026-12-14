@@ -1,0 +1,18 @@
+<svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="青禾支付云标志">
+  <title>青禾支付云 · 云禾圆印</title>
+  <!-- 朱砂圆章 -->
+  <circle cx="60" cy="60" r="46" fill="none" stroke="#c0392b" stroke-width="3.6" />
+  <!-- 禾字：横 -->
+  <line x1="30" y1="53" x2="90" y2="53" stroke="#c0392b" stroke-width="3.6" stroke-linecap="round" />
+  <!-- 禾字：竖 -->
+  <line x1="60" y1="35" x2="60" y2="66" stroke="#c0392b" stroke-width="3.6" stroke-linecap="round" />
+  <!-- 禾字：左撇 -->
+  <path d="M60 58 L41 80" fill="none" stroke="#c0392b" stroke-width="3.6" stroke-linecap="round" />
+  <!-- 禾字：右捺 -->
+  <path d="M60 58 L79 80" fill="none" stroke="#c0392b" stroke-width="3.6" stroke-linecap="round" />
+  <!-- 顶部禾苗绿叶 -->
+  <path d="M60 35 Q64 19 80 20 Q76 33 60 35 Z" fill="#5a9367" />
+  <path d="M60 35 Q71 28 80 20" fill="none" stroke="#3f704d" stroke-width="1.1" stroke-linecap="round" />
+  <!-- 云纹：承支付云 -->
+  <path d="M38 92 Q47 84 56 92 T74 92 T92 92" fill="none" stroke="#5a9367" stroke-width="2.8" stroke-linecap="round" />
+</svg>
