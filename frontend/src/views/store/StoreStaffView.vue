@@ -59,12 +59,16 @@
                   <button
                     v-if="terminal.isManager && s.level !== 'manager' && s.status === 'active'"
                     class="sv-btn sm"
+                    :disabled="!!terminal.currentShift.cashierId"
+                    :title="!terminal.currentShift.cashierId ? '设为当班并开启新班次' : s.id === terminal.currentShift.cashierId ? '当前已是当班收银员' : `当前班次（${terminal.currentShift.cashierName}）尚未交班，需先由当班收银员确认交班`"
                     @click="onSetDuty(s)"
-                  >设为当班</button>
+                  >{{ s.id === terminal.currentShift.cashierId ? '当班中' : '设为当班' }}</button>
                   <button
                     v-if="terminal.isManager && s.level !== 'manager'"
                     class="sv-btn sm"
                     :class="{ danger: s.status === 'active' }"
+                    :disabled="s.id === terminal.currentShift.cashierId"
+                    :title="s.id === terminal.currentShift.cashierId ? '当班收银员不可停用，请先确认交班' : ''"
                     @click="onToggle(s)"
                   >{{ s.status === 'active' ? '停用' : '启用' }}</button>
                   <span v-if="!terminal.isManager" class="muted">仅本人信息</span>
@@ -98,7 +102,9 @@
       </p>
       <template #footer>
         <button class="sv-btn" @click="addVisible = false">取消</button>
-        <button class="sv-btn primary" @click="onAdd">确认开通</button>
+        <button class="sv-btn primary" :disabled="submitting" @click="onAdd">
+          {{ submitting ? '开通中…' : '确认开通' }}
+        </button>
       </template>
     </StoreModal>
   </div>
@@ -109,6 +115,7 @@ import { computed, ref } from 'vue'
 import StoreModal from '@/components/store/StoreModal.vue'
 import { toast } from '@/composables/useToast'
 import { getSession } from '@/api/auth'
+import { registerStaff } from '@/api/staff'
 import { useStoreTerminal } from '@/stores/storeTerminal'
 import type { StoreStaff } from '@/types/store'
 
@@ -123,6 +130,7 @@ const visibleStaff = computed(() => {
 
 const addVisible = ref(false)
 const formError = ref('')
+const submitting = ref(false)
 const addForm = ref({ name: '', phone: '' })
 
 function openAdd() {
@@ -131,18 +139,31 @@ function openAdd() {
   formError.value = ''
   addVisible.value = true
 }
-function onAdd() {
-  const r = terminal.addStaff(addForm.value)
-  if (!r.ok) { formError.value = r.message; return }
-  addVisible.value = false
-  toast(r.message)
+async function onAdd() {
+  if (submitting.value) return
+  const name = addForm.value.name.trim()
+  const phone = addForm.value.phone.trim()
+  if (!name) { formError.value = '请填写店员姓名'; return }
+  if (!/^1[3-9]\d{9}$/.test(phone)) { formError.value = '请输入正确的 11 位手机号'; return }
+  submitting.value = true
+  formError.value = ''
+  try {
+    await registerStaff({ name, phone })
+    await terminal.refreshAll()
+    addVisible.value = false
+    toast('店员账号已开通，初始密码 123456')
+  } catch (e) {
+    formError.value = e instanceof Error ? e.message : '开通失败，请稍后重试'
+  } finally {
+    submitting.value = false
+  }
 }
-function onToggle(s: StoreStaff) {
-  const r = terminal.toggleStaff(s.id)
+async function onToggle(s: StoreStaff) {
+  const r = await terminal.toggleStaff(s.id)
   toast(r.message, !r.ok)
 }
-function onSetDuty(s: StoreStaff) {
-  const r = terminal.setOnDuty(s.id)
+async function onSetDuty(s: StoreStaff) {
+  const r = await terminal.setOnDuty(s.id)
   toast(r.message, !r.ok)
 }
 </script>

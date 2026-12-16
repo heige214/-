@@ -10,11 +10,6 @@
       </div>
     </div>
 
-    <div v-if="!terminal.isManager" class="sv-notice">
-      <span class="nt-tag">店员</span>
-      可查看订单与详情，退款仅店长可操作。
-    </div>
-
     <div class="sv-kpis">
       <div class="paper-card sv-kpi">
         <div class="sv-kpi-label">筛选订单数</div>
@@ -183,8 +178,8 @@ function resetFilters() {
 }
 function openDetail(o: StoreOrder) { detail.value = o; detailVisible.value = true }
 
-function onRefund(o: StoreOrder) {
-  const r = terminal.refundOrder(o.id)
+async function onRefund(o: StoreOrder) {
+  const r = await terminal.refundOrder(o.id)
   toast(r.message, !r.ok)
   if (r.ok) detailVisible.value = false
 }

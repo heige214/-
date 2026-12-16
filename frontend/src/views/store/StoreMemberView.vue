@@ -142,8 +142,12 @@
           <tbody>
             <tr v-for="l in logs" :key="l.id">
               <td class="muted num">{{ l.createdAt.slice(5) }}</td>
-              <td><span class="sv-tag" :class="l.type === 'recharge' ? 'ok' : 'info'">{{ l.type === 'recharge' ? '充值' : '消费' }}</span></td>
-              <td class="num strong" :class="{ em: l.type === 'consume' }">{{ l.type === 'recharge' ? '+' : '−' }}¥{{ fen(l.amount) }}</td>
+              <td>
+                <span class="sv-tag" :class="l.type === 'consume' ? 'info' : 'ok'">
+                  {{ l.type === 'recharge' ? '充值' : l.type === 'refund' ? '退款退回' : '消费' }}
+                </span>
+              </td>
+              <td class="num strong" :class="{ em: l.type === 'consume' }">{{ l.type === 'consume' ? '−' : '+' }}¥{{ fen(l.amount) }}</td>
               <td class="muted">{{ l.note }}</td>
             </tr>
           </tbody>
@@ -194,8 +198,8 @@ function openAdd() {
   formError.value = ''
   addVisible.value = true
 }
-function onAdd() {
-  const r = terminal.addMember(addForm.value)
+async function onAdd() {
+  const r = await terminal.addMember(addForm.value)
   if (!r.ok) { formError.value = r.message; return }
   addVisible.value = false
   toast(r.message)
@@ -203,9 +207,9 @@ function onAdd() {
 function openRecharge(m: StoreMember) {
   target.value = m; rechargeYuan.value = 100; formError.value = ''; rechargeVisible.value = true
 }
-function onRecharge() {
+async function onRecharge() {
   if (!target.value) return
-  const r = terminal.rechargeMember(target.value.id, Math.round(Number(rechargeYuan.value) * 100))
+  const r = await terminal.rechargeMember(target.value.id, Math.round(Number(rechargeYuan.value) * 100))
   if (!r.ok) { formError.value = r.message; return }
   rechargeVisible.value = false
   toast(r.message)
@@ -214,16 +218,20 @@ function openLevel(m: StoreMember) {
   if (!terminal.isManager) { toast('仅店长可修改会员等级与折扣', true); return }
   target.value = m; newLevel.value = m.level; levelVisible.value = true
 }
-function onLevel() {
+async function onLevel() {
   if (!target.value) return
-  const r = terminal.updateMemberLevel(target.value.id, newLevel.value)
+  const r = await terminal.updateMemberLevel(target.value.id, newLevel.value)
   toast(r.message, !r.ok)
   if (r.ok) levelVisible.value = false
 }
-function onDelete(m: StoreMember) {
+async function onDelete(m: StoreMember) {
   if (!terminal.isManager) { toast('仅店长可删除会员', true); return }
-  const r = terminal.deleteMember(m.id)
+  const r = await terminal.deleteMember(m.id)
   toast(r.message, !r.ok)
 }
-function openDetail(m: StoreMember) { target.value = m; logVisible.value = true }
+function openDetail(m: StoreMember) {
+  target.value = m
+  logVisible.value = true
+  void terminal.loadMemberLogs(m.id)
+}
 </script>
