@@ -10,21 +10,12 @@
       </RouterLink>
 
       <div class="current-store">
-        <div class="store-label">当前门店 <span class="switch-hint">点击切换</span></div>
-        <div class="store-select-wrap">
+        <div class="store-label">当前门店</div>
+        <div class="store-name-row">
           <span class="shop-icon">⌂</span>
-          <select
-            class="store-select"
-            :value="store.currentStoreId"
-            @change="onStoreChange"
-          >
-            <option v-for="s in store.storeList" :key="s.id" :value="s.id">
-              {{ s.name }}
-            </option>
-          </select>
-          <span class="select-arrow">▾</span>
+          <span class="store-name">{{ session?.storeName || '未绑定门店' }}</span>
         </div>
-        <div class="store-code">{{ store.currentStore.code }}</div>
+        <div class="store-code">{{ session?.storeCode || '' }}</div>
       </div>
 
       <div class="shift-box">
@@ -38,13 +29,13 @@
 
       <nav class="store-menu">
         <RouterLink
-          v-for="tab in storePages"
+          v-for="(tab, idx) in visiblePages"
           :key="tab.key"
           :to="tab.key === 'cashier' ? '/store' : `/store/${tab.key}`"
           class="menu-item"
           :class="{ active: activeKey === tab.key }"
         >
-          <span class="menu-no">{{ String(tab.no).padStart(2, '0') }}</span>
+          <span class="menu-no">{{ String(idx + 1).padStart(2, '0') }}</span>
           <span class="menu-icon">{{ tab.icon }}</span>
           <span class="menu-label">{{ tab.menuLabel }}</span>
         </RouterLink>
@@ -63,39 +54,47 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { storePages } from '@/router'
-import { useDemoStore } from '@/stores/demo'
 import { useStoreTerminal } from '@/stores/storeTerminal'
 import { getSession, logout } from '@/api/auth'
 
 const route = useRoute()
 const router = useRouter()
-const store = useDemoStore()
 const terminal = useStoreTerminal()
 const activeKey = computed(() => (route.meta.tabKey as string) ?? 'cashier')
 const session = computed(() => getSession())
+/** 按身份过滤菜单：managerOnly 的模块店员不显示 */
+const visiblePages = computed(() => storePages.filter((p) => !p.managerOnly || terminal.isManager))
+
+function loadData() {
+  if (!getSession()?.token) return
+  void terminal.refreshAll().catch(() => undefined)
+}
+
+onMounted(loadData)
+watch(() => route.meta.tabKey, loadData)
 
 function onLogout() {
   logout()
   router.push('/site')
-}
-
-function onStoreChange(e: Event) {
-  store.setCurrentStore((e.target as HTMLSelectElement).value)
 }
 </script>
 
 <style scoped>
 .store-layout {
   display: flex;
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
   background: var(--paper-card);
 }
 .store-side {
   width: 272px;
   flex-shrink: 0;
+  height: 100vh;
+  position: sticky;
+  top: 0;
   display: flex;
   flex-direction: column;
   background: var(--paper-card);
@@ -159,46 +158,24 @@ function onStoreChange(e: Event) {
   align-items: center;
   justify-content: space-between;
 }
-.switch-hint {
-  font-size: 10px;
-  color: var(--cinnabar);
-  opacity: 0.8;
-}
-.store-select-wrap {
+.store-name-row {
   display: flex;
   align-items: center;
   gap: 8px;
   color: var(--cinnabar);
-  position: relative;
 }
 .shop-icon {
   font-size: 20px;
   line-height: 1;
   flex-shrink: 0;
 }
-.store-select {
-  flex: 1;
-  min-width: 0;
+.store-name {
   font-size: 15px;
   font-family: var(--font-serif);
   font-weight: 700;
   color: var(--cinnabar);
-  background: transparent;
-  border: none;
-  border-bottom: 1px dashed rgba(168, 56, 48, 0.4);
-  padding: 4px 18px 4px 0;
-  cursor: pointer;
-  appearance: none;
-  outline: none;
-}
-.store-select:hover {
-  border-bottom-color: var(--cinnabar);
-}
-.select-arrow {
-  position: absolute;
-  right: 0;
-  pointer-events: none;
-  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-all;
 }
 .store-code {
   margin-top: 6px;
@@ -278,14 +255,24 @@ function onStoreChange(e: Event) {
 .store-content {
   flex: 1;
   min-width: 0;
+  height: 100vh;
+  overflow-y: auto;
   padding: 24px;
 }
 @media (max-width: 720px) {
   .store-layout {
     flex-direction: column;
+    height: auto;
+    overflow: visible;
   }
   .store-side {
     width: 100%;
+    height: auto;
+    position: static;
+  }
+  .store-content {
+    height: auto;
+    overflow-y: visible;
   }
   .store-menu {
     display: grid;

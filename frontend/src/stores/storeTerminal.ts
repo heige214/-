@@ -1,67 +1,113 @@
+/**
+ * 门店终端状态：全部来自后端真实接口（MySQL），不再使用 localStorage 模拟数据。
+ * 页面通过 refreshAll() 拉取；写操作调用接口后刷新对应数据。
+ */
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { getSession } from '@/api/auth'
-import { createSeedState, newId, nextOrderNo, storeProducts, timeStr } from '@/mock/storeData'
-import {
-  memberLevelConfig,
-  type MemberLevel,
-  type MemberLog,
-  type OrderItem,
-  type PayMethod,
-  type ShiftRecord,
-  type StoreDevice,
-  type StoreMember,
-  type StoreOrder,
-  type StoreStaff,
-  type StoreStateSnapshot,
+import { ApiError } from '@/api/http'
+import { storeApi } from '@/api/store'
+import type {
+  CurrentShift,
+  DailySummary,
+  DeviceType,
+  MemberLevel,
+  MemberLog,
+  PayMethod,
+  ShiftRecord,
+  StoreDevice,
+  StoreMember,
+  StoreOrder,
+  StoreProduct,
+  StoreStaff,
 } from '@/types/store'
 
-const STATE_KEY = 'qinghe-store-terminal'
-
-function loadState(): StoreStateSnapshot {
-  try {
-    const raw = localStorage.getItem(STATE_KEY)
-    if (raw) return JSON.parse(raw) as StoreStateSnapshot
-  } catch {
-    // 数据损坏时回退到种子数据
-  }
-  return createSeedState()
+function errMsg(e: unknown, fallback = '操作失败，请稍后重试'): string {
+  if (e instanceof ApiError) return e.message
+  if (e instanceof Error && e.message) return e.message
+  return fallback
 }
 
 export const useStoreTerminal = defineStore('storeTerminal', () => {
-  const state = ref<StoreStateSnapshot>(loadState())
-
-  // 持久化（后期接数据库后移除）
-  watch(
-    state,
-    (v) => localStorage.setItem(STATE_KEY, JSON.stringify(v)),
-    { deep: true },
-  )
-
-  const products = storeProducts
-  const orders = computed(() => state.value.orders)
-  const members = computed(() => state.value.members)
-  const memberLogs = computed(() => state.value.memberLogs)
-  const staff = computed(() => state.value.staff)
-  const devices = computed(() => state.value.devices)
-  const shifts = computed(() => state.value.shifts)
-  const currentShift = computed(() => state.value.currentShift)
-  const soldOut = computed(() => state.value.soldOut)
+  const products = ref<StoreProduct[]>([])
+  const soldOut = ref(false)
+  const orders = ref<StoreOrder[]>([])
+  const members = ref<StoreMember[]>([])
+  const memberLogs = ref<MemberLog[]>([])
+  const staff = ref<StoreStaff[]>([])
+  const devices = ref<StoreDevice[]>([])
+  const shifts = ref<ShiftRecord[]>([])
+  const currentShift = ref<CurrentShift>({ cashierId: '', cashierName: '未开班', startedAt: '', orderCount: 0 })
+  const activeShiftId = ref('')
+  const shiftOrders = ref<StoreOrder[]>([])
+  const shiftSummary = ref({ orders: 0, received: 0, refund: 0 })
+  const dailySummaries = ref<DailySummary[]>([])
+  const loading = ref(false)
 
   /** 当前登录店员的业务身份，默认按店员处理（最小权限） */
   const level = computed(() => getSession()?.staffLevel ?? 'clerk')
   const isManager = computed(() => level.value === 'manager')
-  const currentStaff = computed(() =>
-    state.value.staff.find((s) => s.id === getSession()?.staffId) ?? state.value.staff[0],
+  /** 当前登录人是否就是当班收银员（仅本人可开单、可确认交班） */
+  const isOnDuty = computed(
+    () => !!currentShift.value.cashierId && getSession()?.staffId === currentShift.value.cashierId,
   )
+  const currentStaff = computed(() => staff.value.find((s) => s.id === getSession()?.staffId))
 
-  function requireManager(): boolean {
-    return isManager.value
+  async function refreshShift(): Promise<void> {
+    const [cur, hist, daily] = await Promise.all([
+      storeApi.currentShift(),
+      storeApi.shifts(),
+      storeApi.dailySummary(),
+    ])
+    if (cur.shift) {
+      currentShift.value = { ...cur.shift, orderCount: cur.summary.orders }
+      activeShiftId.value = cur.shift.id ?? ''
+      shiftOrders.value = cur.orders
+      shiftSummary.value = cur.summary
+    } else {
+      currentShift.value = { cashierId: '', cashierName: '未开班', startedAt: '', orderCount: 0 }
+      activeShiftId.value = ''
+      shiftOrders.value = []
+      shiftSummary.value = { orders: 0, received: 0, refund: 0 }
+    }
+    shifts.value = hist
+    dailySummaries.value = daily
+  }
+
+  /** 拉取门店终端全部真实数据（门店流水仅店长可拉取） */
+  async function refreshAll(): Promise<void> {
+    loading.value = true
+    try {
+      const [prodRes, mem, stf, dev] = await Promise.all([
+        storeApi.products(),
+        storeApi.members(),
+        storeApi.staff(),
+        storeApi.devices(),
+      ])
+      products.value = prodRes.products
+      soldOut.value = prodRes.soldOut
+      members.value = mem
+      staff.value = stf
+      devices.value = dev
+      await refreshShift()
+      orders.value = isManager.value ? await storeApi.orders() : []
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function loadMemberLogs(memberId: string): Promise<void> {
+    try {
+      const logs = await storeApi.memberLogs(memberId)
+      memberLogs.value = [...memberLogs.value.filter((l) => l.memberId !== memberId), ...logs]
+    } catch {
+      // 日志加载失败不影响主流程
+    }
   }
 
   // ---------- 收银台 ----------
   interface PayInput {
-    items: OrderItem[]
+    items: { productId: string; qty: number }[]
     method: PayMethod
     memberId?: string
   }
@@ -71,208 +117,163 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
     order?: StoreOrder
   }
 
-  function createOrder(input: PayInput): PayOutput {
-    const subtotal = input.items.reduce((s, i) => s + i.price * i.qty, 0)
-    const member = input.memberId
-      ? state.value.members.find((m) => m.id === input.memberId)
-      : undefined
-    const discount = member
-      ? Math.round(subtotal * (1 - memberLevelConfig[member.level].discount))
-      : 0
-    const amount = subtotal - discount
-
-    if (state.value.soldOut) return { ok: false, message: '本店今日已标记售罄，暂不可开单' }
-    if (!input.items.length) return { ok: false, message: '请先选择商品' }
-    if (input.method === 'balance') {
-      if (!member) return { ok: false, message: '会员储值支付需先识别会员' }
-      if (member.balance < amount) return { ok: false, message: '会员储值余额不足' }
-      member.balance -= amount
-      state.value.memberLogs.unshift({
-        id: newId('l'), memberId: member.id, type: 'consume',
-        amount, note: `消费 · ${nextOrderNo()}`, createdAt: timeStr(),
-      })
+  async function createOrder(input: PayInput): Promise<PayOutput> {
+    try {
+      const order = await storeApi.createOrder(input)
+      const [mem, prod] = await Promise.all([storeApi.members(), storeApi.products()])
+      members.value = mem
+      products.value = prod.products
+      soldOut.value = prod.soldOut
+      await refreshShift()
+      if (isManager.value) orders.value = await storeApi.orders()
+      return { ok: true, message: '收款成功', order }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
     }
-
-    const cashier = currentStaff.value
-    const order: StoreOrder = {
-      id: newId('o'),
-      orderNo: nextOrderNo(),
-      items: input.items,
-      subtotal,
-      discount,
-      amount,
-      method: input.method,
-      memberId: member?.id,
-      memberName: member?.name,
-      status: 'paid',
-      cashierId: cashier?.id ?? 'unknown',
-      cashierName: cashier?.name ?? getSession()?.name ?? '未知',
-      createdAt: timeStr(),
-    }
-    state.value.orders.unshift(order)
-    state.value.currentShift.orderCount += 1
-    return { ok: true, message: '收款成功', order }
   }
 
-  function toggleSoldOut(): boolean {
-    if (!requireManager()) return false
-    state.value.soldOut = !state.value.soldOut
-    return true
+  /** 店长添加新商品（默认上架，名称本店唯一） */
+  async function addProduct(input: { name: string; price: number; color: string }): Promise<{ ok: boolean; message: string }> {
+    try {
+      await storeApi.createProduct(input)
+      products.value = (await storeApi.products()).products
+      return { ok: true, message: '商品已添加并上架' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
   }
 
-  // ---------- 本店流水 ----------
-  function refundOrder(id: string): { ok: boolean; message: string } {
-    if (!requireManager()) return { ok: false, message: '仅店长可操作退款' }
-    const order = state.value.orders.find((o) => o.id === id)
-    if (!order) return { ok: false, message: '订单不存在' }
-    if (order.status !== 'paid') return { ok: false, message: '该订单已退款' }
-    order.status = 'refunded'
-    order.refundAt = timeStr()
-    order.refundBy = getSession()?.name ?? '店长'
-    if (order.method === 'balance' && order.memberId) {
-      const member = state.value.members.find((m) => m.id === order.memberId)
-      if (member) member.balance += order.amount
+  async function toggleSoldOut(): Promise<{ ok: boolean; message: string }> {
+    try {
+      const r = await storeApi.toggleSoldOut()
+      soldOut.value = r.soldOut
+      return { ok: true, message: r.soldOut ? '已标记本店今日售罄' : '已取消售罄标记' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
     }
-    return { ok: true, message: '退款成功' }
+  }
+
+  // ---------- 本店流水（仅店长） ----------
+  async function refundOrder(id: string): Promise<{ ok: boolean; message: string }> {
+    try {
+      await storeApi.refundOrder(id)
+      await refreshAll()
+      return { ok: true, message: '退款成功' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
   }
 
   // ---------- 本店会员 ----------
-  function addMember(input: { name: string; phone: string; level: MemberLevel }): { ok: boolean; message: string } {
-    if (!input.name.trim() || !input.phone.trim()) return { ok: false, message: '请填写姓名与手机号' }
-    if (state.value.members.some((m) => m.phone === input.phone.trim()))
-      return { ok: false, message: '该手机号已是会员' }
-    state.value.members.unshift({
-      id: newId('m'), name: input.name.trim(), phone: input.phone.trim(),
-      level: input.level, balance: 0, createdAt: timeStr(),
-    })
-    return { ok: true, message: '会员新建成功' }
-  }
-
-  function rechargeMember(memberId: string, amountFen: number): { ok: boolean; message: string } {
-    if (amountFen <= 0) return { ok: false, message: '充值金额需大于 0' }
-    const member = state.value.members.find((m) => m.id === memberId)
-    if (!member) return { ok: false, message: '会员不存在' }
-    member.balance += amountFen
-    state.value.memberLogs.unshift({
-      id: newId('l'), memberId, type: 'recharge',
-      amount: amountFen, note: '门店充值 · 扫码', createdAt: timeStr(),
-    })
-    return { ok: true, message: '充值成功' }
-  }
-
-  function updateMemberLevel(memberId: string, level: MemberLevel): { ok: boolean; message: string } {
-    if (!requireManager()) return { ok: false, message: '仅店长可修改会员等级与折扣' }
-    const member = state.value.members.find((m) => m.id === memberId)
-    if (!member) return { ok: false, message: '会员不存在' }
-    member.level = level
-    return { ok: true, message: '等级已更新' }
-  }
-
-  function deleteMember(memberId: string): { ok: boolean; message: string } {
-    if (!requireManager()) return { ok: false, message: '仅店长可删除会员' }
-    if (state.value.orders.some((o) => o.memberId === memberId))
-      return { ok: false, message: '该会员有历史订单，不可删除' }
-    state.value.members = state.value.members.filter((m) => m.id !== memberId)
-    state.value.memberLogs = state.value.memberLogs.filter((l) => l.memberId !== memberId)
-    return { ok: true, message: '会员已删除' }
-  }
-
-  // ---------- 交接班与日结 ----------
-  const shiftOrders = computed(() =>
-    state.value.orders.filter((o) => o.createdAt >= state.value.currentShift.startedAt),
-  )
-  const shiftSummary = computed(() => {
-    const paid = shiftOrders.value.filter((o) => o.status === 'paid')
-    const refunded = shiftOrders.value.filter((o) => o.status === 'refunded')
-    return {
-      orders: shiftOrders.value.length,
-      received: paid.reduce((s, o) => s + o.amount, 0),
-      refund: refunded.reduce((s, o) => s + o.amount, 0),
+  async function addMember(input: { name: string; phone: string; level: MemberLevel }): Promise<{ ok: boolean; message: string }> {
+    try {
+      await storeApi.createMember(input)
+      members.value = await storeApi.members()
+      return { ok: true, message: '会员新建成功' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
     }
-  })
+  }
 
-  function confirmShift(countedFen: number): { ok: boolean; message: string } {
-    if (!requireManager()) return { ok: false, message: '仅店长可确认交班' }
-    const net = shiftSummary.value.received - shiftSummary.value.refund
-    const record: ShiftRecord = {
-      id: newId('sh'), date: state.value.currentShift.startedAt.slice(0, 10),
-      cashierName: state.value.currentShift.cashierName,
-      orders: shiftSummary.value.orders,
-      received: shiftSummary.value.received,
-      refund: shiftSummary.value.refund,
-      counted: countedFen,
-      difference: countedFen - net,
-      confirmedBy: getSession()?.name ?? '店长',
-      confirmedAt: timeStr(),
+  async function rechargeMember(memberId: string, amountFen: number): Promise<{ ok: boolean; message: string }> {
+    try {
+      await storeApi.recharge(memberId, amountFen)
+      members.value = await storeApi.members()
+      await loadMemberLogs(memberId)
+      return { ok: true, message: '充值成功' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
     }
-    state.value.shifts.unshift(record)
-    // 交班后开启新班次，当班收银员沿用当前店员
-    state.value.currentShift = {
-      cashierId: currentStaff.value?.id ?? '',
-      cashierName: currentStaff.value?.name ?? record.cashierName,
-      startedAt: timeStr(),
-      orderCount: 0,
+  }
+
+  async function updateMemberLevel(memberId: string, newLevel: MemberLevel): Promise<{ ok: boolean; message: string }> {
+    try {
+      await storeApi.updateMemberLevel(memberId, newLevel)
+      members.value = await storeApi.members()
+      return { ok: true, message: '等级已更新' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
     }
-    return { ok: true, message: '交班已确认，日结记录已归档' }
+  }
+
+  async function deleteMember(memberId: string): Promise<{ ok: boolean; message: string }> {
+    try {
+      await storeApi.deleteMember(memberId)
+      members.value = await storeApi.members()
+      memberLogs.value = memberLogs.value.filter((l) => l.memberId !== memberId)
+      return { ok: true, message: '会员已删除' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
+  }
+
+  // ---------- 交接班与交班记录 ----------
+  async function confirmShift(countedFen: number): Promise<{ ok: boolean; message: string }> {
+    if (!activeShiftId.value) return { ok: false, message: '当前没有进行中的班次' }
+    try {
+      await storeApi.confirmShift(activeShiftId.value, countedFen)
+      await refreshAll()
+      return { ok: true, message: '交班已确认并归档为交班记录，请店长重新指定当班收银员' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
   }
 
   // ---------- 本店店员 ----------
-  function addStaff(input: { name: string; phone: string }): { ok: boolean; message: string } {
-    if (!requireManager()) return { ok: false, message: '仅店长可新增店员账号' }
-    if (!input.name.trim() || !input.phone.trim()) return { ok: false, message: '请填写姓名与手机号' }
-    if (state.value.staff.some((s) => s.phone === input.phone.trim()))
-      return { ok: false, message: '该手机号已存在' }
-    state.value.staff.push({
-      id: newId('st'), name: input.name.trim(), phone: input.phone.trim(),
-      level: 'clerk', status: 'active', onDuty: false, shift: '早班', createdAt: timeStr(),
-    })
-    return { ok: true, message: '店员账号已开通（初始密码 123456）' }
-  }
-
-  function toggleStaff(id: string): { ok: boolean; message: string } {
-    if (!requireManager()) return { ok: false, message: '仅店长可启用或停用店员' }
-    const target = state.value.staff.find((s) => s.id === id)
+  async function toggleStaff(id: string): Promise<{ ok: boolean; message: string }> {
+    const target = staff.value.find((s) => s.id === id)
     if (!target) return { ok: false, message: '店员不存在' }
-    if (target.level === 'manager') return { ok: false, message: '店长账号由组织与系统管理' }
-    target.status = target.status === 'active' ? 'disabled' : 'active'
-    if (target.status === 'disabled') target.onDuty = false
-    return { ok: true, message: target.status === 'active' ? '已启用' : '已停用' }
-  }
-
-  function setOnDuty(id: string): { ok: boolean; message: string } {
-    if (!requireManager()) return { ok: false, message: '仅店长可设置当班收银员' }
-    const target = state.value.staff.find((s) => s.id === id)
-    if (!target || target.status !== 'active') return { ok: false, message: '该店员不可当班' }
-    state.value.staff.forEach((s) => { s.onDuty = false })
-    target.onDuty = true
-    state.value.currentShift.cashierId = target.id
-    state.value.currentShift.cashierName = target.name
-    return { ok: true, message: `已设 ${target.name} 为当班收银员` }
-  }
-
-  // ---------- 终端设备 ----------
-  function toggleDeviceOnline(id: string): void {
-    const d = state.value.devices.find((x) => x.id === id)
-    if (d) {
-      d.online = !d.online
-      d.lastActive = timeStr()
+    try {
+      await storeApi.updateStaffStatus(id, target.status !== 'active')
+      await refreshAll()
+      return { ok: true, message: target.status === 'active' ? '已停用' : '已启用' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
     }
   }
 
-  function resetAll(): void {
-    state.value = createSeedState()
+  async function setOnDuty(id: string): Promise<{ ok: boolean; message: string }> {
+    const target = staff.value.find((s) => s.id === id)
+    try {
+      await storeApi.setOnDuty(id)
+      await refreshAll()
+      return { ok: true, message: `已设 ${target?.name ?? ''} 为当班收银员，新班次已开始` }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
+  }
+
+  // ---------- 终端设备（店长可登记/维护本店设备，店员只读） ----------
+  async function addDevice(input: { name: string; type: DeviceType; code: string }): Promise<{ ok: boolean; message: string }> {
+    try {
+      await storeApi.createDevice(input)
+      devices.value = await storeApi.devices()
+      return { ok: true, message: '设备已登记并置为在线' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
+  }
+
+  async function toggleDeviceOnline(id: string): Promise<{ ok: boolean; message: string }> {
+    try {
+      const updated = await storeApi.toggleDevice(id)
+      devices.value = await storeApi.devices()
+      await refreshAll()
+      return { ok: true, message: updated.online ? `「${updated.name}」已设为在线` : `「${updated.name}」已设为离线` }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
   }
 
   return {
-    state, products, orders, members, memberLogs, staff, devices, shifts,
-    currentShift, soldOut, level, isManager, currentStaff,
-    shiftOrders, shiftSummary,
-    createOrder, toggleSoldOut, refundOrder,
+    products, soldOut, orders, members, memberLogs, staff, devices, shifts,
+    currentShift, shiftOrders, shiftSummary, dailySummaries, loading,
+    level, isManager, isOnDuty, currentStaff,
+    refreshAll, refreshShift, loadMemberLogs,
+    createOrder, addProduct, toggleSoldOut, refundOrder,
     addMember, rechargeMember, updateMemberLevel, deleteMember,
     confirmShift,
-    addStaff, toggleStaff, setOnDuty,
-    toggleDeviceOnline, resetAll,
+    toggleStaff, setOnDuty,
+    addDevice, toggleDeviceOnline,
   }
 })
-
-export type { StoreOrder, StoreMember, StoreStaff, StoreDevice, MemberLog, ShiftRecord }

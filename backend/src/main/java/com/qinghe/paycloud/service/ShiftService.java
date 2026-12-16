@@ -1,0 +1,235 @@
+package com.qinghe.paycloud.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.qinghe.paycloud.auth.AuthContext;
+import com.qinghe.paycloud.common.AuditService;
+import com.qinghe.paycloud.common.BizException;
+import com.qinghe.paycloud.common.TimeUtil;
+import com.qinghe.paycloud.dto.StoreDtos.ConfirmShiftReq;
+import com.qinghe.paycloud.dto.StoreDtos.CurrentShiftVo;
+import com.qinghe.paycloud.dto.StoreDtos.DailyMethodVo;
+import com.qinghe.paycloud.dto.StoreDtos.DailySummaryVo;
+import com.qinghe.paycloud.dto.StoreDtos.OrderVo;
+import com.qinghe.paycloud.dto.StoreDtos.ShiftInfoVo;
+import com.qinghe.paycloud.dto.StoreDtos.ShiftRecordVo;
+import com.qinghe.paycloud.dto.StoreDtos.ShiftSummaryVo;
+import com.qinghe.paycloud.entity.Shift;
+import com.qinghe.paycloud.entity.StoreOrder;
+import com.qinghe.paycloud.entity.StoreStaff;
+import com.qinghe.paycloud.mapper.ShiftMapper;
+import com.qinghe.paycloud.mapper.StoreOrderMapper;
+import com.qinghe.paycloud.mapper.StoreStaffMapper;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+@Service
+public class ShiftService {
+
+    private final ShiftMapper shiftMapper;
+    private final StoreOrderMapper orderMapper;
+    private final StoreStaffMapper staffMapper;
+    private final OrderAssembler assembler;
+    private final AuditService auditService;
+
+    public ShiftService(ShiftMapper shiftMapper, StoreOrderMapper orderMapper,
+                        StoreStaffMapper staffMapper, OrderAssembler assembler, AuditService auditService) {
+        this.shiftMapper = shiftMapper;
+        this.orderMapper = orderMapper;
+        this.staffMapper = staffMapper;
+        this.assembler = assembler;
+        this.auditService = auditService;
+    }
+
+    /** 当前班次 + 当班实时汇总 + 当班订单明细 */
+    public CurrentShiftVo current() {
+        StoreStaff staff = AuthContext.require();
+        Shift active = findActiveShift(staff.getStoreId());
+        if (active == null) {
+            return new CurrentShiftVo(null, new ShiftSummaryVo(0, 0, 0), List.of());
+        }
+        StoreStaff cashier = staffMapper.selectById(active.getCashierId());
+        String cashierName = cashier == null ? "未知" : cashier.getName();
+        List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getShiftId, active.getId())
+                .orderByDesc(StoreOrder::getCreatedAt)
+                .orderByDesc(StoreOrder::getId));
+        long received = 0;
+        long refund = 0;
+        for (StoreOrder o : orders) {
+            if ("paid".equals(o.getStatus())) {
+                received += o.getAmount();
+            } else if ("refunded".equals(o.getStatus())) {
+                refund += o.getAmount();
+            }
+        }
+        List<OrderVo> vos = assembler.toVos(orders);
+        ShiftInfoVo info = new ShiftInfoVo(active.getId(), active.getCashierId(), cashierName,
+                TimeUtil.fmt(active.getStartedAt()), orders.size());
+        return new CurrentShiftVo(info, new ShiftSummaryVo(orders.size(), received, refund), vos);
+    }
+
+    /** 交班记录（历史已关闭班次，按发班快照展示） */
+    public List<ShiftRecordVo> history() {
+        StoreStaff staff = AuthContext.require();
+        List<Shift> shifts = shiftMapper.selectList(new LambdaQueryWrapper<Shift>()
+                .eq(Shift::getStoreId, staff.getStoreId())
+                .eq(Shift::getStatus, "closed")
+                .orderByDesc(Shift::getConfirmedAt)
+                .orderByDesc(Shift::getStartedAt));
+        if (shifts.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> names = new HashMap<>();
+        for (StoreStaff s : staffMapper.selectList(new LambdaQueryWrapper<StoreStaff>()
+                .eq(StoreStaff::getStoreId, staff.getStoreId()))) {
+            names.put(s.getId(), s.getName());
+        }
+        List<ShiftRecordVo> result = new ArrayList<>();
+        for (Shift sh : shifts) {
+            result.add(new ShiftRecordVo(
+                    sh.getId(),
+                    sh.getStartedAt() == null ? "" : TimeUtil.fmtDate(sh.getStartedAt().toLocalDate()),
+                    names.getOrDefault(sh.getCashierId(), "未知"),
+                    sh.getOrderCount() == null ? 0 : sh.getOrderCount(),
+                    sh.getReceivedAmount() == null ? 0 : sh.getReceivedAmount(),
+                    sh.getRefundAmount() == null ? 0 : sh.getRefundAmount(),
+                    sh.getCountedAmount() == null ? 0 : sh.getCountedAmount(),
+                    sh.getDifferenceAmount() == null ? 0 : sh.getDifferenceAmount(),
+                    names.getOrDefault(sh.getConfirmedBy(), sh.getConfirmedBy() == null ? "" : sh.getConfirmedBy()),
+                    TimeUtil.fmt(sh.getConfirmedAt())
+            ));
+        }
+        return result;
+    }
+
+    /** 日结明细：按天汇总各支付方式的已支付订单笔数/金额（退款单列） */
+    public List<DailySummaryVo> dailySummary() {
+        StoreStaff staff = AuthContext.require();
+        List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getStoreId, staff.getStoreId())
+                .orderByDesc(StoreOrder::getCreatedAt));
+        Map<LocalDate, DayAcc> days = new TreeMap<>((a, b) -> b.compareTo(a));
+        for (StoreOrder o : orders) {
+            LocalDate date = o.getCreatedAt().toLocalDate();
+            DayAcc acc = days.computeIfAbsent(date, k -> new DayAcc());
+            if ("paid".equals(o.getStatus())) {
+                acc.totalCount++;
+                acc.totalAmount += o.getAmount();
+                switch (o.getPayMethod()) {
+                    case "scan" -> {
+                        acc.scan.count++;
+                        acc.scan.amount += o.getAmount();
+                    }
+                    case "card" -> {
+                        acc.card.count++;
+                        acc.card.amount += o.getAmount();
+                    }
+                    case "balance" -> {
+                        acc.balance.count++;
+                        acc.balance.amount += o.getAmount();
+                    }
+                    default -> {
+                    }
+                }
+            } else {
+                acc.refundCount++;
+                acc.refundAmount += o.getAmount();
+            }
+        }
+        List<DailySummaryVo> result = new ArrayList<>();
+        for (Map.Entry<LocalDate, DayAcc> e : days.entrySet()) {
+            DayAcc a = e.getValue();
+            result.add(new DailySummaryVo(
+                    TimeUtil.fmtDate(e.getKey()),
+                    new DailyMethodVo(a.scan.count, a.scan.amount),
+                    new DailyMethodVo(a.card.count, a.card.amount),
+                    new DailyMethodVo(a.balance.count, a.balance.amount),
+                    a.totalCount, a.totalAmount, a.refundCount, a.refundAmount
+            ));
+        }
+        return result;
+    }
+
+    /** 确认交班：仅当班收银员本人；写快照、清空当班（不再自动开新班） */
+    @Transactional
+    public ShiftRecordVo confirm(String shiftId, ConfirmShiftReq req) {
+        StoreStaff staff = AuthContext.require();
+        Shift shift = shiftMapper.selectById(shiftId);
+        if (shift == null || !staff.getStoreId().equals(shift.getStoreId())) {
+            throw new BizException(30020, "当前没有进行中的班次");
+        }
+        if (!"active".equals(shift.getStatus())) {
+            throw new BizException(30020, "该班次已交班");
+        }
+        if (!staff.getId().equals(shift.getCashierId())) {
+            throw new BizException(20003, "仅当班收银员本人可确认交班");
+        }
+        long counted = req.countedAmount();
+        List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getShiftId, shift.getId()));
+        long received = 0;
+        long refund = 0;
+        for (StoreOrder o : orders) {
+            if ("paid".equals(o.getStatus())) {
+                received += o.getAmount();
+            } else if ("refunded".equals(o.getStatus())) {
+                refund += o.getAmount();
+            }
+        }
+        long net = received - refund;
+        long difference = counted - net;
+        LocalDateTime now = LocalDateTime.now();
+        shift.setStatus("closed");
+        shift.setEndedAt(now);
+        shift.setOrderCount(orders.size());
+        shift.setReceivedAmount(received);
+        shift.setRefundAmount(refund);
+        shift.setCountedAmount(counted);
+        shift.setDifferenceAmount(difference);
+        shift.setConfirmedBy(staff.getId());
+        shift.setConfirmedAt(now);
+        shiftMapper.updateById(shift);
+        auditService.record("SHIFT_CLOSE", "shift", shift.getId(),
+                Map.of("counted", counted, "difference", difference, "orders", orders.size()));
+
+        StoreStaff cashier = staffMapper.selectById(shift.getCashierId());
+        return new ShiftRecordVo(
+                shift.getId(),
+                shift.getStartedAt() == null ? "" : TimeUtil.fmtDate(shift.getStartedAt().toLocalDate()),
+                cashier == null ? "未知" : cashier.getName(),
+                orders.size(), received, refund, counted, difference,
+                staff.getName(), TimeUtil.fmt(now)
+        );
+    }
+
+    public Shift findActiveShift(String storeId) {
+        return shiftMapper.selectOne(new LambdaQueryWrapper<Shift>()
+                .eq(Shift::getStoreId, storeId)
+                .eq(Shift::getStatus, "active")
+                .orderByDesc(Shift::getStartedAt)
+                .last("limit 1"));
+    }
+
+    private static final class Stat {
+        int count;
+        long amount;
+    }
+
+    private static final class DayAcc {
+        final Stat scan = new Stat();
+        final Stat card = new Stat();
+        final Stat balance = new Stat();
+        int totalCount;
+        long totalAmount;
+        int refundCount;
+        long refundAmount;
+    }
+}
