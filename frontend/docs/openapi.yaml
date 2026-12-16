@@ -13,8 +13,24 @@ info:
     - 支付、审批、日结等写操作须带幂等号 `Idempotency-Key` 请求头。
     - 状态枚举前后端共用（见 components/schemas 中的 *Status 定义）。
 
+    **鉴权与权限模型（详见 docs/权限模型设计.md）**
+    - 除 /auth/login 外所有接口需 Bearer JWT，全局 security 已声明。
+    - 请求带 X-Portal: ADMIN | STORE 声明入口，服务端据此过滤该用户的角色集。
+    - 服务端按 AND 链逐层校验：端隔离 → 功能权限点 → 数据范围与租户隔离 → 业务规则 → 审计留痕。
+    - 前端按权限点隐藏菜单/按钮仅作体验层，每次读写服务端重复完整校验。
+    - User-Role 为多对多；兼任两端由超级管理员额外授予另一 portal 的角色。
+    - 数据范围：ALL_GROUP / REGION / PLATFORM_ENTITY / STORE；「指定模块」属功能权限，不进数据范围。
+    - 业务红线：发起人不能审批自己发起的单；审批链每级仅当前级审批组可操作；
+      退款仅财务总监/财务专员/门店店长可发起（店长单笔限 50000 分，超额走复核）；
+      风控不能动钱、管钱角色改不了员工权限；转账、审批、分账规则、会员折扣、
+      商品上下架、员工账号、结算各自独立授权。
+    - 写操作以 x-required-permission 标注所需权限点；资金类与授权变更类操作全量记审计。
+    - JWT 仅带 user_id / tenant_id / portal / perm_version，权限点由服务端按版本加载。
+
     **错误码分段**
     - 0 成功；1xxxx 参数/校验；2xxxx 认证授权；3xxxx 业务状态；4xxxx 支付/资金；5xxxx 系统内部。
+    - 2xxxx 细分：20001 未登录/令牌失效；20002 无该功能权限点；20003 端不匹配；
+      20004 超出数据范围/跨租户；20005 违反职责分离或互斥权限对；20006 非当前审批级/自审自批。
   contact:
     name: 青禾支付云项目组
 
@@ -23,6 +39,9 @@ servers:
     description: 本地 Java 后端（M5 接入）
   - url: http://localhost:5173/api/v1
     description: 前端 Vite 代理 / Mock（M0-M4）
+
+security:
+  - bearerAuth: []
 
 tags:
   - name: 认证
@@ -45,12 +64,19 @@ tags:
     description: 班次日结与小票
   - name: 报表
     description: 经营报表
+  - name: 权限与组织
+    description: 角色授予、员工账号、审批组（超级管理员）
+  - name: 审计
+    description: 资金类与授权变更类操作留痕
 
 paths:
   /auth/login:
     post:
       tags: [认证]
-      summary: 登录
+      summary: 登录（按 X-Portal 过滤角色集，无匹配角色返回 20003）
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/PortalHeader"
       requestBody:
         required: true
         content:
@@ -59,7 +85,7 @@ paths:
               type: object
               required: [username, password]
               properties:
-                username: { type: string, example: cashier_li }
+                username: { type: string, example: manager }
                 password: { type: string, format: password, example: "123456" }
       responses:
         "200":
@@ -171,6 +197,7 @@ paths:
     post:
       tags: [分账]
       summary: 创建分账规则
+      x-required-permission: split:rule:edit
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -193,6 +220,7 @@ paths:
     put:
       tags: [分账]
       summary: 更新分账规则
+      x-required-permission: split:rule:edit
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/IdParam"
@@ -256,6 +284,7 @@ paths:
     post:
       tags: [清结算]
       summary: 发起结算
+      x-required-permission: settle:run
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -301,6 +330,7 @@ paths:
     post:
       tags: [转账审批]
       summary: 发起大额转账（进入多级审批流）
+      x-required-permission: transfer:initiate
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -331,6 +361,7 @@ paths:
     post:
       tags: [转账审批]
       summary: 审批通过（推进到下一级，末级通过则状态 APPROVED）
+      x-required-permission: transfer:approve
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/IdParam"
@@ -359,6 +390,7 @@ paths:
     post:
       tags: [转账审批]
       summary: 审批驳回（状态 REJECTED）
+      x-required-permission: transfer:approve
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/IdParam"
@@ -422,6 +454,7 @@ paths:
     post:
       tags: [收银]
       summary: 创建订单（点单）
+      x-required-permission: cashier:order:create
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -458,6 +491,7 @@ paths:
     post:
       tags: [收银]
       summary: 发起支付（扫码支付演示）
+      x-required-permission: cashier:order:create
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -508,6 +542,7 @@ paths:
     post:
       tags: [交接班日结]
       summary: 一键日结（归集当日交易并生成班次小票）
+      x-required-permission: shift:close:confirm
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -552,6 +587,106 @@ paths:
                     properties:
                       data: { $ref: "#/components/schemas/ReportOverview" }
 
+  /auth/me/permissions:
+    get:
+      tags: [认证]
+      summary: 当前用户的角色、权限点与数据范围
+      parameters:
+        - $ref: "#/components/parameters/PortalHeader"
+      responses:
+        "200":
+          description: 成功，data 为 AuthContext
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AuthContext" }
+
+  /org/roles:
+    get:
+      tags: [权限与组织]
+      summary: 角色列表
+      x-required-permission: org:role:grant
+      parameters:
+        - name: portal
+          in: query
+          schema: { type: string, enum: [ADMIN, STORE] }
+      responses:
+        "200":
+          description: 成功，data 为 RoleBrief 数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/RoleBrief" }
+
+  /org/role-grants:
+    post:
+      tags: [权限与组织]
+      summary: 授予用户角色（含兼任两端与数据范围；命中互斥约束返回 20005）
+      x-required-permission: org:role:grant
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, roleId, scopeType]
+              properties:
+                userId: { type: string }
+                roleId: { type: string, example: STORE_MANAGER }
+                scopeType: { type: string, enum: [ALL_GROUP, REGION, PLATFORM_ENTITY, STORE], example: STORE }
+                scopeIds:
+                  type: array
+                  items: { type: string }
+                  description: ALL_GROUP 时不传
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /audit/logs:
+    get:
+      tags: [审计]
+      summary: 审计日志查询（只追加，不受数据范围过滤影响）
+      x-required-permission: audit:log:view
+      parameters:
+        - name: actorId
+          in: query
+          schema: { type: string }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: size
+          in: query
+          schema: { type: integer, default: 20 }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult（records 为 AuditLogEntry）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -577,6 +712,12 @@ components:
       required: true
       description: 幂等号，写操作必传
       schema: { type: string }
+    PortalHeader:
+      name: X-Portal
+      in: header
+      required: true
+      description: 入口声明，服务端据此过滤用户角色集；端不匹配返回 20003
+      schema: { type: string, enum: [ADMIN, STORE] }
 
   schemas:
     Result:
@@ -603,14 +744,72 @@ components:
         refreshToken: { type: string }
         expiresIn: { type: integer, description: 秒 }
 
+    RoleBrief:
+      type: object
+      description: 角色摘要，User-Role 为多对多
+      properties:
+        id: { type: string, example: STORE_MANAGER }
+        name: { type: string, example: 门店店长 }
+        portal: { type: string, enum: [ADMIN, STORE] }
+        scopeType: { type: string, enum: [ALL_GROUP, REGION, PLATFORM_ENTITY, STORE] }
+        scopeIds:
+          type: array
+          items: { type: string }
+
+    DataScope:
+      type: object
+      description: 数据范围，只保留组织维度；「指定模块」属功能权限
+      properties:
+        scopeType: { type: string, enum: [ALL_GROUP, REGION, PLATFORM_ENTITY, STORE] }
+        scopeIds:
+          type: array
+          items: { type: string }
+        tenantId: { type: string, description: 租户隔离根字段，SQL 层强制注入 }
+        storeId: { type: string }
+
+    AuthContext:
+      type: object
+      description: 当前登录上下文，供前端渲染菜单与按钮（仅体验层，服务端重复校验）
+      properties:
+        user: { $ref: "#/components/schemas/UserInfo" }
+        portal: { type: string, enum: [ADMIN, STORE] }
+        roles:
+          type: array
+          items: { $ref: "#/components/schemas/RoleBrief" }
+        permissions:
+          type: array
+          description: 权限点编码列表，如 refund:initiate
+          items: { type: string }
+        dataScope: { $ref: "#/components/schemas/DataScope" }
+        permVersion: { type: integer, description: 权限版本，授权变更后自增使令牌失效 }
+
     UserInfo:
       type: object
+      description: 用户基础信息；角色与权限见 AuthContext
       properties:
         id: { type: string }
+        tenantId: { type: string }
         username: { type: string }
-        name: { type: string, example: 小李 }
-        role: { type: string, example: CASHIER }
+        name: { type: string, example: 王店长 }
         storeId: { type: string }
+        status: { type: integer, description: 1启用 0停用 }
+
+    AuditLogEntry:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        tenantId: { type: string }
+        actorId: { type: string }
+        portal: { type: string }
+        permission: { type: string }
+        resourceType: { type: string }
+        resourceId: { type: string }
+        action: { type: string }
+        amount: { type: integer, format: int64, description: 涉及金额，单位分 }
+        result: { type: string, enum: [SUCCESS, DENIED] }
+        denyCode: { type: string, example: "20004" }
+        traceId: { type: string }
+        createdAt: { type: string, format: date-time }
 
     PaymentStatus:
       type: string
