@@ -3,7 +3,11 @@ import { hasAccess } from '@/api/auth'
 import DashboardView from '@/views/admin/DashboardView.vue'
 import ModuleView from '@/views/admin/ModuleView.vue'
 import CashierView from '@/views/store/CashierView.vue'
-import StoreSubView from '@/views/store/StoreSubView.vue'
+import StoreFlowView from '@/views/store/StoreFlowView.vue'
+import StoreMemberView from '@/views/store/StoreMemberView.vue'
+import StoreSettleView from '@/views/store/StoreSettleView.vue'
+import StoreStaffView from '@/views/store/StoreStaffView.vue'
+import StoreDeviceView from '@/views/store/StoreDeviceView.vue'
 
 const adminModules = [
   { key: 'dashboard', label: '工作台' },
@@ -21,11 +25,14 @@ const adminModules = [
   { key: 'flow', label: '业务流程' },
 ]
 
+/** 门店终端六大模块：path / 标题 / 侧栏编号与图标 */
 const storePages = [
-  { key: 'cashier', label: '收银工作台', menuLabel: '工作台', no: 1, icon: '▣' },
-  { key: 'flow', label: '本店流水', menuLabel: '本店流水', no: 2, icon: '▤' },
-  { key: 'settle', label: '交接班日结', menuLabel: '交接班 · 日结', no: 3, icon: '♙' },
-  { key: 'device', label: '终端设备', menuLabel: '终端设备', no: 4, icon: '⛶' },
+  { key: 'cashier', label: '工作台', menuLabel: '工作台', no: 1, icon: '▣', component: CashierView },
+  { key: 'flow', label: '本店流水', menuLabel: '本店流水', no: 2, icon: '▤', component: StoreFlowView },
+  { key: 'member', label: '本店会员', menuLabel: '本店会员', no: 3, icon: '☺', component: StoreMemberView },
+  { key: 'settle', label: '交接班与日结', menuLabel: '交接班 · 日结', no: 4, icon: '♙', component: StoreSettleView },
+  { key: 'staff', label: '本店店员', menuLabel: '本店店员', no: 5, icon: '☷', component: StoreStaffView },
+  { key: 'device', label: '终端设备', menuLabel: '终端设备', no: 6, icon: '⛶', component: StoreDeviceView },
 ]
 
 const adminChildren: RouteRecordRaw[] = adminModules.map((m, i) => ({
@@ -38,7 +45,7 @@ const adminChildren: RouteRecordRaw[] = adminModules.map((m, i) => ({
 const storeChildren: RouteRecordRaw[] = storePages.map((p, i) => ({
   path: i === 0 ? '' : p.key,
   name: `store-${p.key}`,
-  component: i === 0 ? CashierView : StoreSubView,
+  component: p.component,
   meta: { title: p.label, tabKey: p.key },
 }))
 
