@@ -1,6 +1,6 @@
 -- 青禾支付云 · 权限模型表结构初稿
 -- MySQL 8.0 / InnoDB / utf8mb4
--- 版本 v1.0 · 2026-12-16
+-- 版本 v1.1 · CP0 契约冻结版 · 2026-12-16
 -- 约定：金额一律 BIGINT 存「分」；时间 DATETIME(3)；主键 VARCHAR(32) 与接口契约 id:string 一致；
 --       所有业务表必须带 tenant_id，由 MyBatis-Plus TenantLineInnerInterceptor 强制注入。
 
@@ -215,12 +215,265 @@ CREATE TABLE IF NOT EXISTS store_order (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='门店订单';
 
 -- ============================================================
--- 6. 初始化数据
+-- 6. CP0 冻结版：业务表（全部带 tenant_id，金额 BIGINT 存「分」）
+--    与 docs/openapi.yaml v1.1.0 的端点一一对应
 -- ============================================================
 
-INSERT INTO sys_tenant (id, name) VALUES ('T001', '青禾茶饮集团') ON DUPLICATE KEY UPDATE name=VALUES(name);
+CREATE TABLE IF NOT EXISTS store (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  code          VARCHAR(64)  NOT NULL COMMENT '门店编码',
+  name          VARCHAR(128) NOT NULL,
+  region_id     VARCHAR(32)  DEFAULT NULL COMMENT '数据范围 REGION 关联',
+  status        VARCHAR(16)  NOT NULL DEFAULT 'open',
+  today_amount  BIGINT       NOT NULL DEFAULT 0 COMMENT '当日营业额，单位分',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_store_code (tenant_id, code),
+  KEY idx_store_region (tenant_id, region_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='门店档案';
 
-INSERT INTO sys_role (id, tenant_id, name, portal, is_builtin, description) VALUES
+CREATE TABLE IF NOT EXISTS channel (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  code          VARCHAR(32)  NOT NULL,
+  name          VARCHAR(64)  NOT NULL,
+  fee_rate      INT          NOT NULL DEFAULT 0 COMMENT '费率，万分比整数',
+  status        VARCHAR(16)  NOT NULL DEFAULT 'ENABLED',
+  config        JSON         DEFAULT NULL,
+  updated_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_channel_code (tenant_id, code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='支付渠道配置';
+
+CREATE TABLE IF NOT EXISTS product (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  store_id      VARCHAR(32)  NOT NULL COMMENT '数据范围过滤字段',
+  name          VARCHAR(64)  NOT NULL,
+  category      VARCHAR(32)  DEFAULT NULL,
+  price         BIGINT       NOT NULL COMMENT '单价，单位分',
+  status        VARCHAR(16)  NOT NULL DEFAULT 'ON',
+  sold_out_today TINYINT     NOT NULL DEFAULT 0 COMMENT '本店今日售罄，仅店长可切换',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_product_store (tenant_id, store_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品';
+
+CREATE TABLE IF NOT EXISTS store_order_item (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  order_id      VARCHAR(32)  NOT NULL,
+  product_id    VARCHAR(32)  NOT NULL,
+  name          VARCHAR(64)  NOT NULL,
+  price         BIGINT       NOT NULL COMMENT '快照单价，单位分',
+  qty           INT          NOT NULL,
+  amount        BIGINT       NOT NULL COMMENT '小计，单位分',
+  PRIMARY KEY (id),
+  KEY idx_item_order (tenant_id, order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='订单明细';
+
+CREATE TABLE IF NOT EXISTS payment (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  order_id      VARCHAR(32)  NOT NULL,
+  pay_method    VARCHAR(16)  NOT NULL COMMENT 'SCAN / CARD / BALANCE',
+  amount        BIGINT       NOT NULL COMMENT '金额，单位分',
+  status        VARCHAR(16)  NOT NULL COMMENT 'PENDING / SUCCESS / FAILED / REFUNDED',
+  channel_id    VARCHAR(32)  DEFAULT NULL,
+  idempotency_key VARCHAR(128) NOT NULL COMMENT '幂等号，重复请求返回首次结果',
+  paid_at       DATETIME(3)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_payment_idem (tenant_id, idempotency_key),
+  KEY idx_payment_order (tenant_id, order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='支付流水';
+
+CREATE TABLE IF NOT EXISTS shift (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  store_id      VARCHAR(32)  NOT NULL,
+  cashier_id    VARCHAR(32)  NOT NULL COMMENT '当班收银员',
+  start_at      DATETIME(3)  NOT NULL,
+  end_at        DATETIME(3)  DEFAULT NULL,
+  order_count   INT          NOT NULL DEFAULT 0,
+  total_amount  BIGINT       NOT NULL DEFAULT 0 COMMENT '当班汇总，单位分',
+  status        VARCHAR(16)  NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN / CLOSED',
+  closed_by     VARCHAR(32)  DEFAULT NULL COMMENT '确认交班的店长',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_shift_store_time (tenant_id, store_id, start_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='班次与日结';
+
+CREATE TABLE IF NOT EXISTS member (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  phone         VARCHAR(20)  NOT NULL,
+  name          VARCHAR(64)  NOT NULL,
+  level_id      VARCHAR(32)  DEFAULT NULL,
+  balance       BIGINT       NOT NULL DEFAULT 0 COMMENT '储值余额，单位分',
+  discount_rate INT          NOT NULL DEFAULT 100 COMMENT '折扣，百分比整数（95=95折）',
+  store_id      VARCHAR(32)  DEFAULT NULL COMMENT '建档门店',
+  status        TINYINT      NOT NULL DEFAULT 1,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_member_phone (tenant_id, phone),
+  KEY idx_member_store (tenant_id, store_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会员';
+
+CREATE TABLE IF NOT EXISTS member_balance_log (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  member_id     VARCHAR(32)  NOT NULL,
+  type          VARCHAR(16)  NOT NULL COMMENT 'RECHARGE / CONSUME / REVERSE',
+  amount        BIGINT       NOT NULL COMMENT '变动金额，单位分，冲正为负',
+  balance_after BIGINT       NOT NULL,
+  order_id      VARCHAR(32)  DEFAULT NULL,
+  operator_id   VARCHAR(32)  NOT NULL,
+  idempotency_key VARCHAR(128) NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_balance_idem (tenant_id, idempotency_key),
+  KEY idx_balance_member (tenant_id, member_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会员储值与消费记录（误充走原单冲正）';
+
+CREATE TABLE IF NOT EXISTS device (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  store_id      VARCHAR(32)  NOT NULL,
+  type          VARCHAR(16)  NOT NULL COMMENT 'POS / QRCODE / TABLET',
+  code          VARCHAR(64)  NOT NULL,
+  status        VARCHAR(16)  NOT NULL DEFAULT 'ONLINE' COMMENT 'ONLINE / OFFLINE / DISABLED',
+  last_heartbeat_at DATETIME(3) DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_device_code (tenant_id, code),
+  KEY idx_device_store (tenant_id, store_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='终端设备';
+
+CREATE TABLE IF NOT EXISTS transaction_ledger (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  order_no      VARCHAR(32)  NOT NULL,
+  store_id      VARCHAR(32)  NOT NULL,
+  amount        BIGINT       NOT NULL COMMENT '单位分',
+  status        VARCHAR(16)  NOT NULL COMMENT 'paid / refunded / closed',
+  channel       VARCHAR(16)  DEFAULT NULL,
+  member_id     VARCHAR(32)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ledger_order_no (tenant_id, order_no),
+  KEY idx_ledger_store_time (tenant_id, store_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='后台交易流水';
+
+CREATE TABLE IF NOT EXISTS split_rule (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name          VARCHAR(64)  NOT NULL,
+  receivers     JSON         NOT NULL COMMENT '分账接收方与比例',
+  status        VARCHAR(16)  NOT NULL DEFAULT 'DRAFT',
+  created_by    VARCHAR(32)  NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_split_tenant (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='分账规则';
+
+CREATE TABLE IF NOT EXISTS settlement (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  store_id      VARCHAR(32)  DEFAULT NULL,
+  period        VARCHAR(16)  NOT NULL COMMENT '结算周期 yyyy-MM-dd',
+  amount        BIGINT       NOT NULL COMMENT '单位分',
+  status        VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / CONFIRMED / PAID',
+  confirmed_by  VARCHAR(32)  DEFAULT NULL,
+  confirmed_at  DATETIME(3)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_settle_period (tenant_id, period)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='结算单';
+
+CREATE TABLE IF NOT EXISTS transfer_order (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  amount        BIGINT       NOT NULL COMMENT '单位分',
+  from_account  VARCHAR(64)  NOT NULL,
+  to_account    VARCHAR(64)  NOT NULL,
+  status        VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / APPROVED / REJECTED / PAID',
+  current_level INT          NOT NULL DEFAULT 1,
+  max_level     INT          NOT NULL DEFAULT 1 COMMENT '由金额查 sys_approval_group.amount_min 得出',
+  creator_id    VARCHAR(32)  NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_transfer_tenant (tenant_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='转账单（审批状态机）';
+
+CREATE TABLE IF NOT EXISTS risk_event (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  rule_id       VARCHAR(32)  DEFAULT NULL,
+  level         VARCHAR(16)  NOT NULL DEFAULT 'WARN',
+  detail        VARCHAR(512) DEFAULT NULL,
+  action        VARCHAR(16)  NOT NULL DEFAULT 'ALERT' COMMENT 'ALERT / BLOCK / FREEZE',
+  ack_by        VARCHAR(32)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_risk_time (tenant_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='风控预警事件';
+
+CREATE TABLE IF NOT EXISTS open_app (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name          VARCHAR(64)  NOT NULL,
+  app_key       VARCHAR(64)  NOT NULL,
+  app_secret_hash VARCHAR(128) NOT NULL COMMENT '禁止明文',
+  callback_url  VARCHAR(255) DEFAULT NULL,
+  status        TINYINT      NOT NULL DEFAULT 1,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_app_key (app_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='开放平台应用';
+
+CREATE TABLE IF NOT EXISTS sys_config (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  config_key    VARCHAR(64)  NOT NULL,
+  config_value  TEXT         DEFAULT NULL,
+  updated_by    VARCHAR(32)  DEFAULT NULL,
+  updated_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_config (tenant_id, config_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统配置';
+
+CREATE TABLE IF NOT EXISTS flow_definition (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name          VARCHAR(64)  NOT NULL,
+  steps         JSON         NOT NULL COMMENT '审批链步骤',
+  status        VARCHAR(16)  NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT / PUBLISHED',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='流程定义';
+
+CREATE TABLE IF NOT EXISTS report_daily (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  store_id      VARCHAR(32)  NOT NULL,
+  stat_date     DATE         NOT NULL,
+  order_count   INT          NOT NULL DEFAULT 0,
+  amount        BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
+  refund_amount BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_report_daily (tenant_id, store_id, stat_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='经营日报汇总';
+
+-- ============================================================
+-- 7. 初始化数据（INSERT IGNORE 保证脚本可重复执行，MySQL 8.0 无弃用警告）
+-- ============================================================
+
+INSERT IGNORE INTO sys_tenant (id, name) VALUES ('T001', '青禾茶饮集团');
+
+INSERT IGNORE INTO sys_role (id, tenant_id, name, portal, is_builtin, description) VALUES
   ('SUPER_ADMIN',             'SYSTEM', '超级管理员',     'ADMIN', 1, '员工账号、角色权限、系统设置及全部业务模块'),
   ('FINANCE_DIRECTOR',        'SYSTEM', '财务总监',       'ADMIN', 1, '清结算、对账、退款、转账审批、报表；默认审批组L2'),
   ('CFO',                     'SYSTEM', '首席财务官',     'ADMIN', 1, '转账终审；默认审批组L3'),
@@ -232,10 +485,9 @@ INSERT INTO sys_role (id, tenant_id, name, portal, is_builtin, description) VALU
   ('PLATFORM_MERCHANT_ADMIN', 'SYSTEM', '平台商户管理员', 'ADMIN', 1, '子商户、分账规则、结算'),
   ('VIEWER',                  'SYSTEM', '查看者',         'ADMIN', 0, '可自定义，指定模块只读；导出需单独授权'),
   ('STORE_MANAGER',           'SYSTEM', '门店店长',       'STORE', 1, '收银、限额退款、本店流水、会员充值、交班日结、本店店员、设备、今日售罄'),
-  ('STORE_CLERK',             'SYSTEM', '门店店员',       'STORE', 1, '收银、当日流水、会员查询与新建充值、查看当班汇总')
-ON DUPLICATE KEY UPDATE name=VALUES(name);
+  ('STORE_CLERK',             'SYSTEM', '门店店员',       'STORE', 1, '收银、当日流水、会员查询与新建充值、查看当班汇总');
 
-INSERT INTO sys_permission (id, module, name, is_fund, is_sensitive, description) VALUES
+INSERT IGNORE INTO sys_permission (id, module, name, is_fund, is_sensitive, description) VALUES
   ('org:user:create',              '组织与系统', '创建员工账号',       0, 1, '仅超级管理员'),
   ('org:user:disable',             '组织与系统', '停用员工账号',       0, 1, ''),
   ('org:role:grant',               '组织与系统', '授予角色',           0, 1, '兼任两端授权入口'),
@@ -273,65 +525,88 @@ INSERT INTO sys_permission (id, module, name, is_fund, is_sensitive, description
   ('device:view',                  '终端设备',   '查看设备',           0, 0, '只读'),
   ('report:view',                  '报表',       '查看报表',           0, 0, ''),
   ('report:export',                '报表',       '导出',               0, 0, '独立授权，受数据范围约束'),
-  ('audit:log:view',               '审计',       '查看审计日志',       0, 0, '')
-ON DUPLICATE KEY UPDATE name=VALUES(name);
+  ('audit:log:view',               '审计',       '查看审计日志',       0, 0, ''),
+  ('store:info:list',               '后台门店',   '查看门店档案',       0, 0, '数据范围收敛'),
+  ('store:info:edit',               '后台门店',   '新建/编辑门店',     0, 1, ''),
+  ('store:current:view',            '门店',       '查看当前门店',       0, 0, '门店终端'),
+  ('product:info:view',             '商品',       '查看商品',           0, 0, ''),
+  ('member:info:view',              '会员',       '查看会员',           0, 0, ''),
+  ('member:record:view',            '会员',       '查看储值消费记录',   0, 0, ''),
+  ('staff:account:list',            '本店店员',   '查看本店店员',       0, 0, ''),
+  ('staff:account:update',          '本店店员',   '编辑本店店员',       0, 1, ''),
+  ('device:info:update',            '终端设备',   '变更设备状态',       0, 1, '店长无此权限'),
+  ('risk:event:view',               '风控',       '查看风控事件',       0, 0, ''),
+  ('system:dict:view',              '组织与系统', '查看数据字典',       0, 0, ''),
+  ('flow:definition:view',          '业务流程',   '查看流程定义',       0, 0, ''),
+  ('flow:definition:edit',          '业务流程',   '编辑流程定义',       0, 1, ''),
+  ('open:app:view',                 '开放平台',   '查看应用',           0, 0, ''),
+  ('open:app:create',               '开放平台',   '创建应用',           0, 1, ''),
+  ('open:key:rotate',               '开放平台',   '轮换密钥',           0, 1, '强制审计'),
+  ('org:user:list',                 '组织与系统', '查看员工账号',       0, 0, '仅超级管理员'),
+  ('org:user:update',               '组织与系统', '编辑员工账号',       0, 1, 'perm_version 自增'),
+  ('org:approval:manage',           '组织与系统', '配置审批组',         0, 1, 'R2 依据'),
+  ('transaction:order:view',        '交易',       '查看交易流水',       0, 0, ''),
+  ('transaction:order:detail',      '交易',       '查看交易详情',       0, 0, ''),
+  ('transfer:view',                 '转账',       '查看转账单',         0, 0, '');
 
 -- 资金类与授权类权限点批量授予超级管理员（示例，实际由初始化脚本全量授予）
-INSERT INTO sys_role_permission (role_id, permission_id)
-SELECT 'SUPER_ADMIN', id FROM sys_permission
-ON DUPLICATE KEY UPDATE permission_id=VALUES(permission_id);
+INSERT IGNORE INTO sys_role_permission (role_id, permission_id)
+SELECT 'SUPER_ADMIN', id FROM sys_permission;
 
 -- 门店店员：最小权限集
-INSERT INTO sys_role_permission (role_id, permission_id) VALUES
+INSERT IGNORE INTO sys_role_permission (role_id, permission_id) VALUES
   ('STORE_CLERK', 'cashier:order:create'),
   ('STORE_CLERK', 'flow:view'),
   ('STORE_CLERK', 'flow:detail:view'),
   ('STORE_CLERK', 'member:info:create'),
   ('STORE_CLERK', 'member:balance:recharge'),
   ('STORE_CLERK', 'shift:summary:view'),
-  ('STORE_CLERK', 'device:view')
-ON DUPLICATE KEY UPDATE permission_id=VALUES(permission_id);
+  ('STORE_CLERK', 'device:view'),
+  ('STORE_CLERK', 'member:info:view'),
+  ('STORE_CLERK', 'member:record:view'),
+  ('STORE_CLERK', 'product:info:view'),
+  ('STORE_CLERK', 'store:current:view');
 
 -- 门店店长：店员权限 + 店长专属
-INSERT INTO sys_role_permission (role_id, permission_id)
-SELECT 'STORE_MANAGER', permission_id FROM sys_role_permission WHERE role_id='STORE_CLERK'
-ON DUPLICATE KEY UPDATE permission_id=VALUES(permission_id);
-INSERT INTO sys_role_permission (role_id, permission_id) VALUES
+INSERT IGNORE INTO sys_role_permission (role_id, permission_id)
+SELECT 'STORE_MANAGER', permission_id FROM sys_role_permission WHERE role_id='STORE_CLERK';
+INSERT IGNORE INTO sys_role_permission (role_id, permission_id) VALUES
   ('STORE_MANAGER', 'refund:initiate'),
   ('STORE_MANAGER', 'product:soldout:toggle'),
   ('STORE_MANAGER', 'shift:close:confirm'),
   ('STORE_MANAGER', 'staff:account:create'),
   ('STORE_MANAGER', 'staff:account:disable'),
-  ('STORE_MANAGER', 'staff:duty:assign')
-ON DUPLICATE KEY UPDATE permission_id=VALUES(permission_id);
+  ('STORE_MANAGER', 'staff:duty:assign'),
+  ('STORE_MANAGER', 'staff:account:list'),
+  ('STORE_MANAGER', 'staff:account:update');
 -- 注意：R7 店长退款限 ¥500，由业务规则层按金额判定，不靠权限点表达
 -- 注意：按规则文字「不能删除会员」「不能改会员折扣」「不能上下架商品」，
 --       店长不授予 member:info:delete / member:level:discount:edit / product:info:publish。
 
 -- 职责分离互斥约束
-INSERT INTO sys_sod_constraint (id, permission_a, permission_b, scope_note) VALUES
+INSERT IGNORE INTO sys_sod_constraint (id, permission_a, permission_b, scope_note) VALUES
   ('SOD01', 'transfer:initiate', 'transfer:approve', '同一单据发起与审批互斥，按实例判定'),
   ('SOD02', 'refund:initiate',   'refund:approve',   '同一单据发起与复核互斥'),
   ('SOD03', 'risk:rule:edit',    'settle:run',       '风控不能动钱'),
   ('SOD04', 'risk:alert:ack',    'settle:run',       '预警确认与资金动作隔离'),
   ('SOD05', 'org:user:create',   'settle:run',       '管钱的角色改不了员工权限'),
-  ('SOD06', 'org:role:grant',    'settle:run',       '管钱的角色改不了角色授权')
-ON DUPLICATE KEY UPDATE scope_note=VALUES(scope_note);
+  ('SOD06', 'org:role:grant',    'settle:run',       '管钱的角色改不了角色授权');
 
 -- 审批组：L1 主管复核 / L2 财务总监 / L3 CFO 终审，amount_min 单位分
-INSERT INTO sys_approval_group (id, tenant_id, level, name, amount_min) VALUES
+INSERT IGNORE INTO sys_approval_group (id, tenant_id, level, name, amount_min) VALUES
   ('AG_L1', 'T001', 1, '主管复核',   0),
   ('AG_L2', 'T001', 2, '财务总监',   10000000),
-  ('AG_L3', 'T001', 3, 'CFO 终审',  50000000)
-ON DUPLICATE KEY UPDATE name=VALUES(name);
+  ('AG_L3', 'T001', 3, 'CFO 终审',  50000000);
 
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- ============================================================
 -- 落地备注
 -- ============================================================
--- 1. 所有业务表必须带 tenant_id；MyBatis-Plus TenantLineInnerInterceptor 统一注入，
---    audit_log 与 sys_* 内置表按需加入忽略列表。
+-- 1. 所有业务表必须带 tenant_id；MyBatis-Plus TenantLineInnerInterceptor 统一注入。
+--    已在本机 MySQL 8.0.37 实跑验证：32 张表中仅 sys_permission / sys_sod_constraint /
+--    sys_role_permission / sys_approval_group_member 为系统级或关联表，无需 tenant_id，
+--    需加入租户拦截器忽略列表；audit_log 与 sys_* 内置表按需加入忽略列表。
 -- 2. 数据范围条件由 DataPermissionInterceptor 依据 sys_user_role.scope_type/scope_ids 追加，
 --    STORE 范围时直接取 sys_user.store_id。
 -- 3. 审批级 max_level 由金额查 sys_approval_group.amount_min 得出；
@@ -339,4 +614,6 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- 4. 额度规则：店长单笔退款 ≤ 50000 分直退，超过走 refund:approve；
 --    会员充值单笔 ≤ 100000 分；误充走原单冲正，不直接改余额。
 -- 5. 授权接口须先查 sys_sod_constraint，命中互斥则拒绝并记审计（deny_code=20005）。
--- 6. JWT 只带 user_id / tenant_id / portal / perm_version，权限点由服务端按版本加载。
+-- 7. 契约冻结版 openapi.yaml v1.1.0 使用 47 个权限点，均已在 sys_permission seed 中；
+--    另有 13 个规则层/后续端点权限点保留（如 refund:approve、risk:alert:ack）。
+-- 8. JWT 只带 user_id / tenant_id / portal / perm_version，权限点由服务端按版本加载。
