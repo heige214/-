@@ -1,10 +1,12 @@
 openapi: 3.0.3
 info:
   title: 青禾支付云 API
-  version: 1.1.0
+  version: 1.2.0
   description: |
-    青禾支付云前端与后端共用接口契约。**CP0 契约冻结版（2026-12-16，v2.0 计划）**。
+    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）**。
     Mock 层与 Java 后端实现须与此文件保持一致；冻结后只允许追加，不允许改已冻结字段，变更走契约版本。
+    v1.2.0：按 docs/业务表设计核对报告.md 追加 30 个业务端点、抽 PageParam/PageSizeParam 统一分页组件、
+    新增 10 个实体模型并扩展权限点；对应 docs/权限表结构.sql v1.2（61 张表 / 100 权限点）。
 
     **通用约定**
     - RESTful 风格，路径前缀 /api/v1。
@@ -983,6 +985,9 @@ paths:
       tags: [风控]
       summary: 风控规则列表
       x-required-permission: risk:event:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
       responses:
         "200":
           description: 成功
@@ -1047,6 +1052,9 @@ paths:
       tags: [开放平台]
       summary: 开放平台应用列表
       x-required-permission: open:app:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
       responses:
         "200":
           description: 成功
@@ -1144,6 +1152,9 @@ paths:
       tags: [业务流程]
       summary: 流程定义列表（审批链、日结流程）
       x-required-permission: flow:definition:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
       responses:
         "200":
           description: 成功
@@ -1611,6 +1622,1064 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
 
+  /store-members:
+    get:
+      tags: [系统]
+      summary: 门店成员分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: org:store:member:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: store_id
+          in: query
+          schema: { type: string }
+        - name: user_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [系统]
+      summary: 新建/修改门店成员
+      x-required-permission: org:store:member:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /terminal-events:
+    get:
+      tags: [终端设备]
+      summary: 设备事件分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: device:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: terminal_id
+          in: query
+          schema: { type: string }
+        - name: event_type
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+  /company/invoice-settings:
+    get:
+      tags: [系统]
+      summary: 开票与税务设置查询
+      x-required-permission: system:invoice:view
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                { $ref: "#/components/schemas/Result" }
+    put:
+      tags: [系统]
+      summary: 新建/修改开票与税务设置
+      x-required-permission: system:invoice:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /notification-templates:
+    get:
+      tags: [系统]
+      summary: 通知模板分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: system:notification:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: channel
+          in: query
+          schema: { type: string }
+        - name: trigger_event
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [系统]
+      summary: 新建/修改通知模板
+      x-required-permission: system:notification:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /compliance-documents:
+    get:
+      tags: [系统]
+      summary: 合规资料分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: system:compliance:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: doc_type
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [系统]
+      summary: 新建/修改合规资料
+      x-required-permission: system:compliance:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /login-logs:
+    get:
+      tags: [审计]
+      summary: 登录日志分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: system:login:log:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: username
+          in: query
+          schema: { type: string }
+        - name: result
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+  /product-stores:
+    get:
+      tags: [收银]
+      summary: 商品适用门店分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: product:store:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: product_id
+          in: query
+          schema: { type: string }
+        - name: store_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [收银]
+      summary: 新建/修改商品适用门店
+      x-required-permission: product:store:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /store-product-soldout:
+    get:
+      tags: [收银]
+      summary: 今日售罄分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: product:soldout:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: store_id
+          in: query
+          schema: { type: string }
+        - name: stat_date
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [收银]
+      summary: 新建/修改今日售罄
+      x-required-permission: product:soldout:toggle
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /member-levels:
+    get:
+      tags: [会员]
+      summary: 会员等级分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: member:level:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [会员]
+      summary: 新建/修改会员等级
+      x-required-permission: member:level:discount:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /channel-route-rules:
+    get:
+      tags: [渠道]
+      summary: 渠道路由策略分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: channel:route:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: channel_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [渠道]
+      summary: 新建/修改渠道路由策略
+      x-required-permission: channel:route:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /channel-logs:
+    get:
+      tags: [渠道]
+      summary: 渠道日志分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: channel:log:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: channel_id
+          in: query
+          schema: { type: string }
+        - name: level
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+  /refunds:
+    get:
+      tags: [交易]
+      summary: 退款单分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: refund:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: order_id
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [交易]
+      summary: 新建/修改退款单
+      x-required-permission: refund:initiate
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /order-events:
+    get:
+      tags: [交易]
+      summary: 订单事件分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: order:event:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: order_id
+          in: query
+          schema: { type: string }
+        - name: event_type
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+  /accounts:
+    get:
+      tags: [分账]
+      summary: 账户分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: account:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: type
+          in: query
+          schema: { type: string }
+        - name: owner_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [分账]
+      summary: 新建/修改账户
+      x-required-permission: account:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /account-ledger:
+    get:
+      tags: [分账]
+      summary: 账户流水分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: account:ledger:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: account_id
+          in: query
+          schema: { type: string }
+        - name: biz_type
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+  /split-rule-items:
+    get:
+      tags: [分账]
+      summary: 分账规则明细分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: split:rule:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: rule_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [分账]
+      summary: 新建/修改分账规则明细
+      x-required-permission: split:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /split-records:
+    get:
+      tags: [分账]
+      summary: 分账记录分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: split:record:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: order_id
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+  /sub-merchants:
+    get:
+      tags: [分账]
+      summary: 子商户分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: sub:merchant:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: status
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [分账]
+      summary: 新建/修改子商户
+      x-required-permission: sub:merchant:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /settlement-rules:
+    get:
+      tags: [清结算]
+      summary: 结算规则查询
+      x-required-permission: settle:rule:view
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                { $ref: "#/components/schemas/Result" }
+    put:
+      tags: [清结算]
+      summary: 新建/修改结算规则
+      x-required-permission: settle:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /settlement-batches:
+    get:
+      tags: [清结算]
+      summary: 结算批次分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: settle:batch:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: period_end
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [清结算]
+      summary: 新建/修改结算批次
+      x-required-permission: settle:batch:run
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /settlement-items:
+    get:
+      tags: [清结算]
+      summary: 结算明细分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: settle:item:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: batch_id
+          in: query
+          schema: { type: string }
+        - name: store_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+  /reconciliation-batches:
+    get:
+      tags: [清结算]
+      summary: 对账批次分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: reconcile:batch:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: stat_date
+          in: query
+          schema: { type: string }
+        - name: channel_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [清结算]
+      summary: 新建/修改对账批次
+      x-required-permission: reconcile:batch:create
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /reconciliation-diffs:
+    get:
+      tags: [清结算]
+      summary: 对账差异分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: reconcile:diff:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: batch_id
+          in: query
+          schema: { type: string }
+        - name: diff_type
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    put:
+      tags: [清结算]
+      summary: 新建/修改对账差异
+      x-required-permission: reconcile:diff:handle
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /transfer-approvals:
+    get:
+      tags: [转账审批]
+      summary: 审批记录分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: transfer:approval:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: request_id
+          in: query
+          schema: { type: string }
+        - name: result
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+  /approval-flow-steps:
+    get:
+      tags: [业务流程]
+      summary: 审批链步骤分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: flow:definition:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: flow_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [业务流程]
+      summary: 新建/修改审批链步骤
+      x-required-permission: flow:definition:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /risk-lists:
+    get:
+      tags: [风控]
+      summary: 黑白名单分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: risk:list:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: list_type
+          in: query
+          schema: { type: string }
+        - name: object_type
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [风控]
+      summary: 新建/修改黑白名单
+      x-required-permission: risk:list:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /api-keys:
+    get:
+      tags: [开放平台]
+      summary: 开发者密钥分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: open:app:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: app_id
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [开放平台]
+      summary: 新建/修改开发者密钥
+      x-required-permission: open:key:create
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /webhook-endpoints:
+    get:
+      tags: [开放平台]
+      summary: 回调地址分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: open:webhook:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: app_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [开放平台]
+      summary: 新建/修改回调地址
+      x-required-permission: open:webhook:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+  /api-call-logs:
+    get:
+      tags: [开放平台]
+      summary: 接口调用日志分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: open:call:log:view
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: api_key_id
+          in: query
+          schema: { type: string }
+        - name: status_code
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+  /export-tasks:
+    get:
+      tags: [报表]
+      summary: 导出任务分页查询（按 tenant_id 隔离，列表分页返回）
+      x-required-permission: report:export
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+        - name: biz_type
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+    post:
+      tags: [报表]
+      summary: 新建/修改导出任务
+      x-required-permission: report:export
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1619,6 +2688,18 @@ components:
       bearerFormat: JWT
 
   parameters:
+    PageParam:
+      name: page
+      in: query
+      required: false
+      description: 页码，从 1 开始
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSizeParam:
+      name: size
+      in: query
+      required: false
+      description: 每页条数
+      schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
     IdParam:
       name: id
       in: path
@@ -1644,6 +2725,85 @@ components:
       schema: { type: string, enum: [ADMIN, STORE] }
 
   schemas:
+    Account:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        name: { type: string, description: "string" }
+        type: { type: string, description: "string" }
+        balance: { type: integer, format: int64, description: "integer, int64，单位分" }
+
+    SplitRecord:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        order_id: { type: string, description: "string" }
+        rule_snapshot: { type: object, description: "object，只读历史快照" }
+        amount: { type: integer, format: int64, description: "integer, int64，单位分" }
+
+    ReconciliationDiff:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        batch_id: { type: string, description: "string" }
+        diff_type: { type: string, description: "string" }
+        handle_status: { type: string, description: "string" }
+
+    SettlementBatch:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        batch_no: { type: string, description: "string" }
+        total_amount: { type: integer, format: int64, description: "integer, int64，单位分" }
+        status: { type: string, description: "string" }
+
+    ExportTask:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        biz_type: { type: string, description: "string" }
+        status: { type: string, description: "string" }
+        file_url: { type: string, description: "string" }
+
+    TerminalEvent:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        terminal_id: { type: string, description: "string" }
+        event_type: { type: string, description: "string" }
+        created_at: { type: string, description: "string, ISO 8601" }
+
+    LoginLog:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        username: { type: string, description: "string" }
+        login_method: { type: string, description: "string" }
+        result: { type: string, description: "string" }
+
+    ApiKey:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        app_id: { type: string, description: "string" }
+        key_prefix: { type: string, description: "string" }
+        status: { type: integer, description: "integer" }
+
+    WebhookEndpoint:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        app_id: { type: string, description: "string" }
+        url: { type: string, description: "string" }
+        subscribed_events: { type: string, description: "string" }
+
+    NotificationTemplate:
+      type: object
+      properties:
+        id: { type: string, description: "string" }
+        channel: { type: string, description: "string" }
+        trigger_event: { type: string, description: "string" }
+        status: { type: integer, description: "integer" }
     Result:
       type: object
       required: [code, message, data, traceId]

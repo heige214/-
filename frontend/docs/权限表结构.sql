@@ -1,6 +1,6 @@
 -- 青禾支付云 · 权限模型表结构初稿
 -- MySQL 8.0 / InnoDB / utf8mb4
--- 版本 v1.1 · CP0 契约冻结版 · 2026-12-16
+-- 版本 v1.2 · 业务表设计核对报告 K1/K2 落地版 · 2026-12-16
 -- 约定：金额一律 BIGINT 存「分」；时间 DATETIME(3)；主键 VARCHAR(32) 与接口契约 id:string 一致；
 --       所有业务表必须带 tenant_id，由 MyBatis-Plus TenantLineInnerInterceptor 强制注入。
 
@@ -191,281 +191,719 @@ CREATE TABLE IF NOT EXISTS audit_log (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='只追加审计日志';
 
 -- ============================================================
--- 5. 业务表示例：演示 tenant_id 与金额分约定
+-- 5. 业务表 v1.2（统一复数命名，全部带 tenant_id，金额 BIGINT 存「分」）
+--    K1: tenant_id = company_id 业务别名，禁止双隔离键
+--    K2: 规则类 JSON 已拆明细表；split_records.rule_snapshot 为只读历史快照
+--    与 docs/openapi.yaml v1.2.0 的端点一一对应
 -- ============================================================
 
-CREATE TABLE IF NOT EXISTS store_order (
-  id            VARCHAR(32)  NOT NULL COMMENT '订单ID',
-  tenant_id     VARCHAR(32)  NOT NULL,
-  store_id      VARCHAR(32)  NOT NULL COMMENT '数据范围过滤字段',
-  order_no      VARCHAR(32)  NOT NULL,
-  amount        BIGINT       NOT NULL COMMENT '应收，单位分',
-  paid_amount   BIGINT       NOT NULL COMMENT '实收，单位分',
-  discount      BIGINT       NOT NULL DEFAULT 0 COMMENT '会员折扣，单位分',
-  pay_method    VARCHAR(16)  NOT NULL COMMENT 'SCAN / CARD / BALANCE',
-  status        VARCHAR(16)  NOT NULL COMMENT 'SUCCESS / REFUNDED / CLOSED',
-  member_id     VARCHAR(32)  DEFAULT NULL,
-  cashier_id    VARCHAR(32)  NOT NULL COMMENT '当班收银员，每笔对应到人',
-  shift_id      VARCHAR(32)  DEFAULT NULL,
-  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_order_no (tenant_id, order_no),
-  KEY idx_order_store_time (tenant_id, store_id, created_at),
-  KEY idx_order_shift (tenant_id, shift_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='门店订单';
+-- ---- 5.1 组织与系统 ----
 
--- ============================================================
--- 6. CP0 冻结版：业务表（全部带 tenant_id，金额 BIGINT 存「分」）
---    与 docs/openapi.yaml v1.1.0 的端点一一对应
--- ============================================================
-
-CREATE TABLE IF NOT EXISTS store (
+CREATE TABLE IF NOT EXISTS stores (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  code          VARCHAR(64)  NOT NULL COMMENT '门店编码',
-  name          VARCHAR(128) NOT NULL,
-  region_id     VARCHAR(32)  DEFAULT NULL COMMENT '数据范围 REGION 关联',
-  status        VARCHAR(16)  NOT NULL DEFAULT 'open',
-  today_amount  BIGINT       NOT NULL DEFAULT 0 COMMENT '当日营业额，单位分',
+  code               VARCHAR(64)  NOT NULL COMMENT '门店编码',
+  name               VARCHAR(128) NOT NULL,
+  type               VARCHAR(16)  NOT NULL DEFAULT 'DIRECT' COMMENT 'DIRECT 直营 / FRANCHISE 加盟',
+  region_id          VARCHAR(32)  DEFAULT NULL COMMENT '数据范围 REGION 关联',
+  address            VARCHAR(255) DEFAULT NULL,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN / CLOSED / SUSPENDED',
+  today_amount       BIGINT       NOT NULL DEFAULT 0 COMMENT '当日营业额，单位分',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uk_store_code (tenant_id, code),
-  KEY idx_store_region (tenant_id, region_id)
+  UNIQUE KEY uk_stores_code (tenant_id, code),
+  KEY idx_stores_region (tenant_id, region_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='门店档案';
 
-CREATE TABLE IF NOT EXISTS channel (
+CREATE TABLE IF NOT EXISTS store_members (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  code          VARCHAR(32)  NOT NULL,
-  name          VARCHAR(64)  NOT NULL,
-  fee_rate      INT          NOT NULL DEFAULT 0 COMMENT '费率，万分比整数',
-  status        VARCHAR(16)  NOT NULL DEFAULT 'ENABLED',
-  config        JSON         DEFAULT NULL,
-  updated_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_channel_code (tenant_id, code)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='支付渠道配置';
-
-CREATE TABLE IF NOT EXISTS product (
-  id            VARCHAR(32)  NOT NULL,
-  tenant_id     VARCHAR(32)  NOT NULL,
-  store_id      VARCHAR(32)  NOT NULL COMMENT '数据范围过滤字段',
-  name          VARCHAR(64)  NOT NULL,
-  category      VARCHAR(32)  DEFAULT NULL,
-  price         BIGINT       NOT NULL COMMENT '单价，单位分',
-  status        VARCHAR(16)  NOT NULL DEFAULT 'ON',
-  sold_out_today TINYINT     NOT NULL DEFAULT 0 COMMENT '本店今日售罄，仅店长可切换',
+  store_id           VARCHAR(32)  NOT NULL COMMENT '数据范围过滤字段',
+  user_id            VARCHAR(32)  NOT NULL COMMENT '关联 sys_user',
+  in_store_role      VARCHAR(16)  NOT NULL DEFAULT 'CLERK' COMMENT 'MANAGER / CLERK',
+  on_duty            TINYINT      NOT NULL DEFAULT 0 COMMENT '是否在岗',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  KEY idx_product_store (tenant_id, store_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品';
+  UNIQUE KEY uk_store_members (tenant_id, store_id, user_id),
+  KEY idx_store_members_user (tenant_id, user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='门店成员（员工与门店绑定）';
 
-CREATE TABLE IF NOT EXISTS store_order_item (
+CREATE TABLE IF NOT EXISTS terminals (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  order_id      VARCHAR(32)  NOT NULL,
-  product_id    VARCHAR(32)  NOT NULL,
-  name          VARCHAR(64)  NOT NULL,
-  price         BIGINT       NOT NULL COMMENT '快照单价，单位分',
-  qty           INT          NOT NULL,
-  amount        BIGINT       NOT NULL COMMENT '小计，单位分',
-  PRIMARY KEY (id),
-  KEY idx_item_order (tenant_id, order_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='订单明细';
-
-CREATE TABLE IF NOT EXISTS payment (
-  id            VARCHAR(32)  NOT NULL,
-  tenant_id     VARCHAR(32)  NOT NULL,
-  order_id      VARCHAR(32)  NOT NULL,
-  pay_method    VARCHAR(16)  NOT NULL COMMENT 'SCAN / CARD / BALANCE',
-  amount        BIGINT       NOT NULL COMMENT '金额，单位分',
-  status        VARCHAR(16)  NOT NULL COMMENT 'PENDING / SUCCESS / FAILED / REFUNDED',
-  channel_id    VARCHAR(32)  DEFAULT NULL,
-  idempotency_key VARCHAR(128) NOT NULL COMMENT '幂等号，重复请求返回首次结果',
-  paid_at       DATETIME(3)  DEFAULT NULL,
+  store_id           VARCHAR(32)  NOT NULL,
+  type               VARCHAR(16)  NOT NULL COMMENT 'POS / QRCODE / TABLET',
+  code               VARCHAR(64)  NOT NULL COMMENT '设备编号',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'ONLINE' COMMENT 'ONLINE / OFFLINE / DISABLED',
+  last_heartbeat_at  DATETIME(3)  DEFAULT NULL COMMENT '最近活跃时间',
+  firmware_version   VARCHAR(32)  DEFAULT NULL COMMENT '固件版本，设备详情抽屉展示',
+  network_signal     VARCHAR(16)  DEFAULT NULL COMMENT '网络信号',
+  today_trade_count  INT          NOT NULL DEFAULT 0 COMMENT '今日交易笔数',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uk_payment_idem (tenant_id, idempotency_key),
-  KEY idx_payment_order (tenant_id, order_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='支付流水';
-
-CREATE TABLE IF NOT EXISTS shift (
-  id            VARCHAR(32)  NOT NULL,
-  tenant_id     VARCHAR(32)  NOT NULL,
-  store_id      VARCHAR(32)  NOT NULL,
-  cashier_id    VARCHAR(32)  NOT NULL COMMENT '当班收银员',
-  start_at      DATETIME(3)  NOT NULL,
-  end_at        DATETIME(3)  DEFAULT NULL,
-  order_count   INT          NOT NULL DEFAULT 0,
-  total_amount  BIGINT       NOT NULL DEFAULT 0 COMMENT '当班汇总，单位分',
-  status        VARCHAR(16)  NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN / CLOSED',
-  closed_by     VARCHAR(32)  DEFAULT NULL COMMENT '确认交班的店长',
-  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (id),
-  KEY idx_shift_store_time (tenant_id, store_id, start_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='班次与日结';
-
-CREATE TABLE IF NOT EXISTS member (
-  id            VARCHAR(32)  NOT NULL,
-  tenant_id     VARCHAR(32)  NOT NULL,
-  phone         VARCHAR(20)  NOT NULL,
-  name          VARCHAR(64)  NOT NULL,
-  level_id      VARCHAR(32)  DEFAULT NULL,
-  balance       BIGINT       NOT NULL DEFAULT 0 COMMENT '储值余额，单位分',
-  discount_rate INT          NOT NULL DEFAULT 100 COMMENT '折扣，百分比整数（95=95折）',
-  store_id      VARCHAR(32)  DEFAULT NULL COMMENT '建档门店',
-  status        TINYINT      NOT NULL DEFAULT 1,
-  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_member_phone (tenant_id, phone),
-  KEY idx_member_store (tenant_id, store_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会员';
-
-CREATE TABLE IF NOT EXISTS member_balance_log (
-  id            VARCHAR(32)  NOT NULL,
-  tenant_id     VARCHAR(32)  NOT NULL,
-  member_id     VARCHAR(32)  NOT NULL,
-  type          VARCHAR(16)  NOT NULL COMMENT 'RECHARGE / CONSUME / REVERSE',
-  amount        BIGINT       NOT NULL COMMENT '变动金额，单位分，冲正为负',
-  balance_after BIGINT       NOT NULL,
-  order_id      VARCHAR(32)  DEFAULT NULL,
-  operator_id   VARCHAR(32)  NOT NULL,
-  idempotency_key VARCHAR(128) NOT NULL,
-  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_balance_idem (tenant_id, idempotency_key),
-  KEY idx_balance_member (tenant_id, member_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会员储值与消费记录（误充走原单冲正）';
-
-CREATE TABLE IF NOT EXISTS device (
-  id            VARCHAR(32)  NOT NULL,
-  tenant_id     VARCHAR(32)  NOT NULL,
-  store_id      VARCHAR(32)  NOT NULL,
-  type          VARCHAR(16)  NOT NULL COMMENT 'POS / QRCODE / TABLET',
-  code          VARCHAR(64)  NOT NULL,
-  status        VARCHAR(16)  NOT NULL DEFAULT 'ONLINE' COMMENT 'ONLINE / OFFLINE / DISABLED',
-  last_heartbeat_at DATETIME(3) DEFAULT NULL,
-  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_device_code (tenant_id, code),
-  KEY idx_device_store (tenant_id, store_id)
+  UNIQUE KEY uk_terminals_code (tenant_id, code),
+  KEY idx_terminals_store (tenant_id, store_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='终端设备';
 
-CREATE TABLE IF NOT EXISTS transaction_ledger (
+CREATE TABLE IF NOT EXISTS terminal_events (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  order_no      VARCHAR(32)  NOT NULL,
-  store_id      VARCHAR(32)  NOT NULL,
-  amount        BIGINT       NOT NULL COMMENT '单位分',
-  status        VARCHAR(16)  NOT NULL COMMENT 'paid / refunded / closed',
-  channel       VARCHAR(16)  DEFAULT NULL,
-  member_id     VARCHAR(32)  DEFAULT NULL,
+  terminal_id        VARCHAR(32)  NOT NULL,
+  store_id           VARCHAR(32)  NOT NULL,
+  event_type         VARCHAR(32)  NOT NULL COMMENT 'ALERT / STATUS_CHANGE / HEARTBEAT_LOST',
+  level              VARCHAR(16)  NOT NULL DEFAULT 'INFO',
+  detail             VARCHAR(512) DEFAULT NULL,
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uk_ledger_order_no (tenant_id, order_no),
-  KEY idx_ledger_store_time (tenant_id, store_id, created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='后台交易流水';
+  KEY idx_terminal_events (tenant_id, terminal_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='设备事件（告警与状态变化）';
 
-CREATE TABLE IF NOT EXISTS split_rule (
+CREATE TABLE IF NOT EXISTS company_invoice_settings (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  name          VARCHAR(64)  NOT NULL,
-  receivers     JSON         NOT NULL COMMENT '分账接收方与比例',
-  status        VARCHAR(16)  NOT NULL DEFAULT 'DRAFT',
-  created_by    VARCHAR(32)  NOT NULL,
+  invoice_title      VARCHAR(128) NOT NULL COMMENT '开票主体',
+  tax_no             VARCHAR(64)  NOT NULL,
+  bank_name          VARCHAR(128) DEFAULT NULL,
+  bank_account       VARCHAR(64)  DEFAULT NULL,
+  bank_address       VARCHAR(255) DEFAULT NULL,
+  tax_rate           INT          NOT NULL DEFAULT 0 COMMENT '税率，万分比整数',
+  invoice_flow       VARCHAR(64)  DEFAULT NULL COMMENT '开票流程设置',
+  updated_by         VARCHAR(32)  DEFAULT NULL,
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  KEY idx_split_tenant (tenant_id)
+  UNIQUE KEY uk_invoice_settings (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='开票与税务设置';
+
+CREATE TABLE IF NOT EXISTS company_settings (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  config_key         VARCHAR(64)  NOT NULL,
+  config_value       TEXT         DEFAULT NULL,
+  updated_by         VARCHAR(32)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_company_settings (tenant_id, config_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='企业设置（安全策略、通知开关）';
+
+CREATE TABLE IF NOT EXISTS notification_templates (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  channel            VARCHAR(16)  NOT NULL COMMENT 'SMS / EMAIL / WECOM',
+  trigger_event      VARCHAR(64)  NOT NULL,
+  content            TEXT         NOT NULL,
+  status             TINYINT      NOT NULL DEFAULT 1,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_notification_tpl (tenant_id, trigger_event)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='通知模板';
+
+CREATE TABLE IF NOT EXISTS compliance_documents (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  doc_type           VARCHAR(32)  NOT NULL COMMENT '证照类型',
+  file_name          VARCHAR(128) NOT NULL,
+  file_url           VARCHAR(255) NOT NULL,
+  expire_date        DATE         DEFAULT NULL,
+  uploaded_by        VARCHAR(32)  NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_compliance_expire (tenant_id, expire_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='合规资料';
+
+CREATE TABLE IF NOT EXISTS login_logs (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  username           VARCHAR(64)  NOT NULL,
+  login_method       VARCHAR(16)  NOT NULL DEFAULT 'PASSWORD' COMMENT 'PASSWORD / CODE / FACE',
+  login_at           DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  ip                 VARCHAR(64)  DEFAULT NULL,
+  result             VARCHAR(16)  NOT NULL DEFAULT 'SUCCESS' COMMENT 'SUCCESS / FAIL / ABNORMAL',
+  user_agent         VARCHAR(255) DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_login_logs (tenant_id, login_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='登录日志';
+
+-- ---- 5.2 商品与会员 ----
+
+CREATE TABLE IF NOT EXISTS products (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  category           VARCHAR(32)  DEFAULT NULL,
+  price              BIGINT       NOT NULL COMMENT '售价，单位分',
+  spec               VARCHAR(128) DEFAULT NULL COMMENT '规格',
+  image_url          VARCHAR(255) DEFAULT NULL,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'ON' COMMENT 'ON / OFF 上下架',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_products_category (tenant_id, category)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品（适用门店见 product_stores）';
+
+CREATE TABLE IF NOT EXISTS product_stores (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  product_id         VARCHAR(32)  NOT NULL,
+  store_id           VARCHAR(32)  NOT NULL,
+  status             TINYINT      NOT NULL DEFAULT 1,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_product_stores (tenant_id, product_id, store_id),
+  KEY idx_product_stores_store (tenant_id, store_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品适用门店（多对多）';
+
+CREATE TABLE IF NOT EXISTS store_product_soldout (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  store_id           VARCHAR(32)  NOT NULL,
+  product_id         VARCHAR(32)  NOT NULL,
+  stat_date          DATE         NOT NULL,
+  sold_out           TINYINT      NOT NULL DEFAULT 0,
+  operator_id        VARCHAR(32)  NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_soldout (tenant_id, store_id, product_id, stat_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='今日售罄';
+
+CREATE TABLE IF NOT EXISTS member_levels (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  discount_rate      INT          NOT NULL DEFAULT 100 COMMENT '折扣，百分比整数（95=95折）',
+  upgrade_condition  VARCHAR(255) DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_member_levels (tenant_id, name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会员等级';
+
+CREATE TABLE IF NOT EXISTS members (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  member_no          VARCHAR(32)  NOT NULL COMMENT '会员号',
+  name               VARCHAR(64)  NOT NULL,
+  phone              VARCHAR(20)  NOT NULL,
+  level_id           VARCHAR(32)  DEFAULT NULL,
+  store_id           VARCHAR(32)  DEFAULT NULL COMMENT '归属门店',
+  balance            BIGINT       NOT NULL DEFAULT 0 COMMENT '储值余额，单位分，由流水累加',
+  total_consumed     BIGINT       NOT NULL DEFAULT 0 COMMENT '累计消费，单位分',
+  status             TINYINT      NOT NULL DEFAULT 1,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_members_no (tenant_id, member_no),
+  UNIQUE KEY uk_members_phone (tenant_id, phone),
+  KEY idx_members_store (tenant_id, store_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会员档案';
+
+CREATE TABLE IF NOT EXISTS member_wallet_transactions (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  member_id          VARCHAR(32)  NOT NULL,
+  store_id           VARCHAR(32)  DEFAULT NULL,
+  type               VARCHAR(16)  NOT NULL COMMENT 'RECHARGE / CONSUME / REFUND_REVERSE',
+  amount             BIGINT       NOT NULL COMMENT '变动金额，单位分，冲正为负',
+  balance_after      BIGINT       NOT NULL,
+  order_id           VARCHAR(32)  DEFAULT NULL COMMENT '关联订单',
+  operator_id        VARCHAR(32)  NOT NULL,
+  idempotency_key    VARCHAR(128) NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_wallet_idem (tenant_id, idempotency_key),
+  KEY idx_wallet_member (tenant_id, member_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='储值流水（余额可逐笔重算）';
+
+-- ---- 5.3 渠道与交易 ----
+
+CREATE TABLE IF NOT EXISTS channels (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  code               VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  merchant_no        VARCHAR(64)  DEFAULT NULL COMMENT '商户号',
+  fee_rate           INT          NOT NULL DEFAULT 0 COMMENT '费率，万分比整数',
+  supported_methods  VARCHAR(255) DEFAULT NULL COMMENT '支持的支付方式',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'ENABLED',
+  is_default         TINYINT      NOT NULL DEFAULT 0 COMMENT '是否默认渠道',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_channels_code (tenant_id, code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='支付渠道';
+
+CREATE TABLE IF NOT EXISTS channel_route_rules (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  trigger_condition  VARCHAR(255) NOT NULL,
+  channel_id         VARCHAR(32)  NOT NULL COMMENT '目标渠道',
+  priority           INT          NOT NULL DEFAULT 1 COMMENT '目标渠道先后顺序',
+  status             TINYINT      NOT NULL DEFAULT 1,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_channel_route (tenant_id, trigger_condition, priority)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='渠道路由策略（明细化，取代 channel.config）';
+
+CREATE TABLE IF NOT EXISTS channel_logs (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  channel_id         VARCHAR(32)  NOT NULL,
+  level              VARCHAR(16)  NOT NULL DEFAULT 'INFO',
+  content            VARCHAR(512) DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_channel_logs (tenant_id, channel_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='渠道日志';
+
+CREATE TABLE IF NOT EXISTS orders (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  order_no           VARCHAR(32)  NOT NULL,
+  trade_no           VARCHAR(64)  DEFAULT NULL COMMENT '渠道流水号',
+  store_id           VARCHAR(32)  NOT NULL,
+  channel_id         VARCHAR(32)  DEFAULT NULL,
+  pay_method         VARCHAR(16)  NOT NULL COMMENT 'SCAN / CARD / BALANCE',
+  item_summary       VARCHAR(255) DEFAULT NULL COMMENT '商品摘要',
+  original_amount    BIGINT       NOT NULL DEFAULT 0 COMMENT '原价，单位分',
+  discount_amount    BIGINT       NOT NULL DEFAULT 0 COMMENT '优惠金额，单位分',
+  receivable_amount  BIGINT       NOT NULL DEFAULT 0 COMMENT '应收，单位分',
+  fee_amount         BIGINT       NOT NULL DEFAULT 0 COMMENT '手续费，单位分',
+  paid_amount        BIGINT       NOT NULL DEFAULT 0 COMMENT '实收，单位分',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / SUCCESS / REFUNDED / CLOSED',
+  member_id          VARCHAR(32)  DEFAULT NULL,
+  member_level_name  VARCHAR(64)  DEFAULT NULL COMMENT '下单时会员等级名称快照',
+  member_discount_rate INT          DEFAULT NULL COMMENT '下单时折扣率快照',
+  cashier_id         VARCHAR(32)  NOT NULL COMMENT '收银员',
+  shift_id           VARCHAR(32)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_orders_no (tenant_id, order_no),
+  KEY idx_orders_store_time (tenant_id, store_id, created_at),
+  KEY idx_orders_shift (tenant_id, shift_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='交易订单（合并 store_order 与 transaction_ledger）';
+
+CREATE TABLE IF NOT EXISTS order_items (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  order_id           VARCHAR(32)  NOT NULL,
+  product_id         VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL COMMENT '下单时商品名快照',
+  price              BIGINT       NOT NULL COMMENT '下单时单价快照，单位分',
+  spec               VARCHAR(128) DEFAULT NULL COMMENT '规格快照',
+  qty                INT          NOT NULL,
+  amount             BIGINT       NOT NULL COMMENT '小计，单位分',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_order_items (tenant_id, order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='订单明细（名称与单价为快照）';
+
+CREATE TABLE IF NOT EXISTS refunds (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  order_id           VARCHAR(32)  NOT NULL COMMENT '原订单',
+  store_id           VARCHAR(32)  NOT NULL,
+  amount             BIGINT       NOT NULL COMMENT '单位分',
+  reason             VARCHAR(255) DEFAULT NULL,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / APPROVED / REJECTED / DONE',
+  operator_id        VARCHAR(32)  NOT NULL,
+  approver_id        VARCHAR(32)  DEFAULT NULL COMMENT '超额退款复核人',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_refunds_order (tenant_id, order_id),
+  KEY idx_refunds_store (tenant_id, store_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='退款单';
+
+CREATE TABLE IF NOT EXISTS order_events (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  order_id           VARCHAR(32)  NOT NULL,
+  event_type         VARCHAR(32)  NOT NULL COMMENT 'CALLBACK / STATUS_CHANGE / RETRY',
+  status_code        VARCHAR(32)  DEFAULT NULL,
+  description        VARCHAR(512) DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_order_events (tenant_id, order_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='回调与状态日志';
+
+-- ---- 5.4 分账与账户 ----
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  type               VARCHAR(24)  NOT NULL COMMENT 'MAIN / PROFIT / PLATFORM_FEE / STORE_SUB / SUB_MERCHANT',
+  owner_id           VARCHAR(32)  DEFAULT NULL COMMENT '归属对象',
+  balance            BIGINT       NOT NULL DEFAULT 0 COMMENT '余额，单位分，由 account_ledger 累加',
+  parent_id          VARCHAR(32)  DEFAULT NULL COMMENT '上级账户',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_accounts_owner (tenant_id, owner_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='账户';
+
+CREATE TABLE IF NOT EXISTS account_ledger (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  account_id         VARCHAR(32)  NOT NULL,
+  direction          VARCHAR(8)   NOT NULL COMMENT 'IN / OUT',
+  amount             BIGINT       NOT NULL COMMENT '单位分',
+  balance_after      BIGINT       NOT NULL,
+  biz_type           VARCHAR(24)  NOT NULL COMMENT 'SPLIT / REFUND_REVERSE / SETTLEMENT / TRANSFER',
+  biz_no             VARCHAR(64)  DEFAULT NULL COMMENT '业务单号',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_account_ledger (tenant_id, account_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='账户流水';
+
+CREATE TABLE IF NOT EXISTS split_rules (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'DRAFT',
+  effective_at       DATETIME(3)  DEFAULT NULL COMMENT '生效时间',
+  created_by         VARCHAR(32)  NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_split_rules (tenant_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='分账规则';
 
-CREATE TABLE IF NOT EXISTS settlement (
+CREATE TABLE IF NOT EXISTS split_rule_items (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  store_id      VARCHAR(32)  DEFAULT NULL,
-  period        VARCHAR(16)  NOT NULL COMMENT '结算周期 yyyy-MM-dd',
-  amount        BIGINT       NOT NULL COMMENT '单位分',
-  status        VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / CONFIRMED / PAID',
-  confirmed_by  VARCHAR(32)  DEFAULT NULL,
-  confirmed_at  DATETIME(3)  DEFAULT NULL,
+  rule_id            VARCHAR(32)  NOT NULL,
+  receiver_type      VARCHAR(16)  NOT NULL COMMENT 'PLATFORM / HQ / STORE',
+  ratio              INT          NOT NULL DEFAULT 0 COMMENT '比例，万分比整数',
+  fixed_amount       BIGINT       NOT NULL DEFAULT 0 COMMENT '固定金额，单位分，与 ratio 二选一',
+  account_id         VARCHAR(32)  DEFAULT NULL,
+  priority           INT          NOT NULL DEFAULT 1,
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  KEY idx_settle_period (tenant_id, period)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='结算单';
+  KEY idx_split_rule_items (tenant_id, rule_id, priority)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='规则明细（拆自 split_rule.receivers）';
 
-CREATE TABLE IF NOT EXISTS transfer_order (
+CREATE TABLE IF NOT EXISTS split_records (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  amount        BIGINT       NOT NULL COMMENT '单位分',
-  from_account  VARCHAR(64)  NOT NULL,
-  to_account    VARCHAR(64)  NOT NULL,
-  status        VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / APPROVED / REJECTED / PAID',
-  current_level INT          NOT NULL DEFAULT 1,
-  max_level     INT          NOT NULL DEFAULT 1 COMMENT '由金额查 sys_approval_group.amount_min 得出',
-  creator_id    VARCHAR(32)  NOT NULL,
+  order_id           VARCHAR(32)  NOT NULL,
+  rule_id            VARCHAR(32)  DEFAULT NULL,
+  rule_snapshot      JSON         DEFAULT NULL COMMENT '只读历史快照，不随规则变更',
+  receiver_account_id VARCHAR(32)  NOT NULL,
+  ratio              INT          NOT NULL DEFAULT 0 COMMENT '当时比例快照',
+  amount             BIGINT       NOT NULL COMMENT '单位分',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / SUCCESS / FAILED',
+  fail_reason        VARCHAR(255) DEFAULT NULL,
+  retry_count        INT          NOT NULL DEFAULT 0,
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  KEY idx_transfer_tenant (tenant_id, status)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='转账单（审批状态机）';
+  KEY idx_split_records (tenant_id, order_id),
+  KEY idx_split_records_status (tenant_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='分账记录（保存当时规则与比例快照）';
 
-CREATE TABLE IF NOT EXISTS risk_event (
+CREATE TABLE IF NOT EXISTS sub_merchants (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  rule_id       VARCHAR(32)  DEFAULT NULL,
-  level         VARCHAR(16)  NOT NULL DEFAULT 'WARN',
-  detail        VARCHAR(512) DEFAULT NULL,
-  action        VARCHAR(16)  NOT NULL DEFAULT 'ALERT' COMMENT 'ALERT / BLOCK / FREEZE',
-  ack_by        VARCHAR(32)  DEFAULT NULL,
+  platform_entity_id VARCHAR(32)  DEFAULT NULL COMMENT '所属平台主体',
+  name               VARCHAR(128) NOT NULL,
+  merchant_no        VARCHAR(64)  NOT NULL,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
+  apply_material     JSON         DEFAULT NULL COMMENT '进件资料',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  KEY idx_risk_time (tenant_id, created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='风控预警事件';
+  UNIQUE KEY uk_sub_merchants (tenant_id, merchant_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='子商户';
 
-CREATE TABLE IF NOT EXISTS open_app (
+-- ---- 5.5 清结算与对账 ----
+
+CREATE TABLE IF NOT EXISTS settlement_rules (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  name          VARCHAR(64)  NOT NULL,
-  app_key       VARCHAR(64)  NOT NULL,
-  app_secret_hash VARCHAR(128) NOT NULL COMMENT '禁止明文',
-  callback_url  VARCHAR(255) DEFAULT NULL,
-  status        TINYINT      NOT NULL DEFAULT 1,
+  cycle              VARCHAR(8)   NOT NULL DEFAULT 'T1' COMMENT 'T0 / T1',
+  cutoff_time        TIME         DEFAULT NULL COMMENT '截止时间',
+  min_amount         BIGINT       NOT NULL DEFAULT 0 COMMENT '最低结算金额，单位分',
+  status             TINYINT      NOT NULL DEFAULT 1,
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uk_app_key (app_key)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='开放平台应用';
+  UNIQUE KEY uk_settlement_rules (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='结算规则';
 
-CREATE TABLE IF NOT EXISTS sys_config (
+CREATE TABLE IF NOT EXISTS settlement_batches (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  config_key    VARCHAR(64)  NOT NULL,
-  config_value  TEXT         DEFAULT NULL,
-  updated_by    VARCHAR(32)  DEFAULT NULL,
-  updated_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  batch_no           VARCHAR(32)  NOT NULL,
+  period_start       DATE         NOT NULL,
+  period_end         DATE         NOT NULL,
+  total_amount       BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
+  total_fee          BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / CONFIRMED / PAID',
+  confirmed_by       VARCHAR(32)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uk_config (tenant_id, config_key)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统配置';
+  UNIQUE KEY uk_settlement_batches (tenant_id, batch_no),
+  KEY idx_settlement_batches (tenant_id, period_end)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='结算批次';
 
-CREATE TABLE IF NOT EXISTS flow_definition (
+CREATE TABLE IF NOT EXISTS settlement_items (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  name          VARCHAR(64)  NOT NULL,
-  steps         JSON         NOT NULL COMMENT '审批链步骤',
-  status        VARCHAR(16)  NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT / PUBLISHED',
+  batch_id           VARCHAR(32)  NOT NULL,
+  account_id         VARCHAR(32)  DEFAULT NULL,
+  store_id           VARCHAR(32)  DEFAULT NULL,
+  due_amount         BIGINT       NOT NULL DEFAULT 0 COMMENT '应结金额，单位分',
+  fee_amount         BIGINT       NOT NULL DEFAULT 0 COMMENT '手续费，单位分',
+  split_amount       BIGINT       NOT NULL DEFAULT 0 COMMENT '分账金额，单位分',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_settlement_items (tenant_id, batch_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='结算明细';
+
+CREATE TABLE IF NOT EXISTS reconciliation_batches (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  stat_date          DATE         NOT NULL,
+  channel_id         VARCHAR(32)  DEFAULT NULL,
+  platform_amount    BIGINT       NOT NULL DEFAULT 0 COMMENT '平台总额，单位分',
+  channel_amount     BIGINT       NOT NULL DEFAULT 0 COMMENT '渠道总额，单位分',
+  diff_count         INT          NOT NULL DEFAULT 0,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_recon_batches (tenant_id, stat_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='对账批次';
+
+CREATE TABLE IF NOT EXISTS reconciliation_diffs (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  batch_id           VARCHAR(32)  NOT NULL,
+  order_no           VARCHAR(32)  DEFAULT NULL,
+  diff_type          VARCHAR(16)  NOT NULL COMMENT 'LONG 长款 / SHORT 短款 / FEE 手续费差异',
+  platform_amount    BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
+  channel_amount     BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
+  handle_status      VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
+  handled_by         VARCHAR(32)  DEFAULT NULL,
+  remark             VARCHAR(255) DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_recon_diffs (tenant_id, batch_id, diff_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='对账差异';
+
+-- ---- 5.6 转账审批 ----
+
+CREATE TABLE IF NOT EXISTS transfer_requests (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  request_no         VARCHAR(32)  NOT NULL,
+  payee_name         VARCHAR(128) NOT NULL,
+  payee_account      VARCHAR(64)  NOT NULL,
+  biz_type           VARCHAR(32)  NOT NULL,
+  amount             BIGINT       NOT NULL COMMENT '单位分',
+  purpose            VARCHAR(255) DEFAULT NULL,
+  from_account_id    VARCHAR(32)  NOT NULL COMMENT '付款账户外键',
+  creator_id         VARCHAR(32)  NOT NULL,
+  current_level      INT          NOT NULL DEFAULT 1,
+  max_level          INT          NOT NULL DEFAULT 1 COMMENT '由金额查 sys_approval_group.amount_min 得出',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / APPROVED / REJECTED / PAID',
+  receipt_no         VARCHAR(64)  DEFAULT NULL COMMENT '回执号',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_transfer_requests (tenant_id, request_no),
+  KEY idx_transfer_requests (tenant_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='转账单';
+
+CREATE TABLE IF NOT EXISTS transfer_approvals (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  request_id         VARCHAR(32)  NOT NULL,
+  level              INT          NOT NULL COMMENT '第几级',
+  approve_role       VARCHAR(64)  NOT NULL COMMENT '审批角色',
+  approver_id        VARCHAR(32)  DEFAULT NULL,
+  result             VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / APPROVED / REJECTED',
+  opinion            VARCHAR(255) DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_transfer_approvals (tenant_id, request_id, level),
+  KEY idx_transfer_approvals (tenant_id, approver_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='审批记录';
+
+CREATE TABLE IF NOT EXISTS approval_flows (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT / PUBLISHED',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='流程定义';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='审批链配置';
 
-CREATE TABLE IF NOT EXISTS report_daily (
+CREATE TABLE IF NOT EXISTS approval_flow_steps (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  store_id      VARCHAR(32)  NOT NULL,
-  stat_date     DATE         NOT NULL,
-  order_count   INT          NOT NULL DEFAULT 0,
-  amount        BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
-  refund_amount BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
+  flow_id            VARCHAR(32)  NOT NULL,
+  level              INT          NOT NULL,
+  approver_role      VARCHAR(64)  NOT NULL COMMENT '该级由谁审批',
+  approver_scope     VARCHAR(64)  DEFAULT NULL,
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uk_report_daily (tenant_id, store_id, stat_date)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='经营日报汇总';
+  UNIQUE KEY uk_approval_flow_steps (tenant_id, flow_id, level)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='审批链步骤（拆自 flow_definition.steps）';
+
+-- ---- 5.7 风控与开放平台 ----
+
+CREATE TABLE IF NOT EXISTS risk_rules (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  scenario           VARCHAR(64)  NOT NULL COMMENT '适用场景',
+  condition_threshold VARCHAR(255) NOT NULL COMMENT '条件阈值',
+  alert_level        VARCHAR(16)  NOT NULL DEFAULT 'WARN',
+  status             TINYINT      NOT NULL DEFAULT 1,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_risk_rules (tenant_id, scenario)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='风控规则';
+
+CREATE TABLE IF NOT EXISTS risk_alerts (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  rule_id            VARCHAR(32)  DEFAULT NULL COMMENT '命中规则，外键指向 risk_rules',
+  level              VARCHAR(16)  NOT NULL DEFAULT 'WARN',
+  target_type        VARCHAR(32)  DEFAULT NULL COMMENT '对象类型',
+  target_id          VARCHAR(32)  DEFAULT NULL,
+  order_id           VARCHAR(32)  DEFAULT NULL COMMENT '关联订单',
+  handle_status      VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
+  handled_by         VARCHAR(32)  DEFAULT NULL,
+  handled_at         DATETIME(3)  DEFAULT NULL,
+  detail             VARCHAR(512) DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_risk_alerts (tenant_id, created_at),
+  KEY idx_risk_alerts_order (tenant_id, order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='风险预警';
+
+CREATE TABLE IF NOT EXISTS risk_lists (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  list_type          VARCHAR(8)   NOT NULL COMMENT 'BLACK / WHITE',
+  object_type        VARCHAR(32)  NOT NULL,
+  object_value       VARCHAR(128) NOT NULL,
+  reason             VARCHAR(255) DEFAULT NULL,
+  expire_at          DATETIME(3)  DEFAULT NULL COMMENT '有效期',
+  created_by         VARCHAR(32)  NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_risk_lists (tenant_id, list_type, object_value)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='黑白名单';
+
+CREATE TABLE IF NOT EXISTS open_apps (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  app_key            VARCHAR(64)  NOT NULL,
+  app_secret_hash    VARCHAR(128) NOT NULL COMMENT '禁止明文',
+  status             TINYINT      NOT NULL DEFAULT 1,
+  last_used_at       DATETIME(3)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_open_apps_key (app_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='开放平台应用';
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  app_id             VARCHAR(32)  NOT NULL,
+  name               VARCHAR(64)  NOT NULL,
+  key_prefix         VARCHAR(16)  NOT NULL,
+  key_hash           VARCHAR(128) NOT NULL,
+  status             TINYINT      NOT NULL DEFAULT 1,
+  last_used_at       DATETIME(3)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_api_keys (tenant_id, app_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='开发者密钥';
+
+CREATE TABLE IF NOT EXISTS webhook_endpoints (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  app_id             VARCHAR(32)  NOT NULL,
+  url                VARCHAR(255) NOT NULL COMMENT '接收地址',
+  signing_secret     VARCHAR(128) NOT NULL COMMENT '签名密钥',
+  subscribed_events  VARCHAR(255) DEFAULT NULL COMMENT '订阅事件',
+  status             TINYINT      NOT NULL DEFAULT 1,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_webhook_endpoints (tenant_id, app_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='回调地址';
+
+CREATE TABLE IF NOT EXISTS api_call_logs (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  api_key_id         VARCHAR(32)  DEFAULT NULL COMMENT '使用的密钥',
+  endpoint           VARCHAR(255) NOT NULL,
+  status_code        INT          NOT NULL,
+  cost_ms            INT          NOT NULL DEFAULT 0,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_api_call_logs (tenant_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='接口调用日志';
+
+-- ---- 5.8 其他 ----
+
+CREATE TABLE IF NOT EXISTS export_tasks (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  file_name          VARCHAR(128) NOT NULL,
+  file_url           VARCHAR(255) DEFAULT NULL,
+  biz_type           VARCHAR(32)  NOT NULL,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / SUCCESS / FAILED',
+  row_count          INT          NOT NULL DEFAULT 0,
+  operator_id        VARCHAR(32)  NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_export_tasks (tenant_id, operator_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='导出任务';
+
+-- ---- 5.9 门店闭环必需（清单未列） ----
+
+CREATE TABLE IF NOT EXISTS payments (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  order_id           VARCHAR(32)  NOT NULL,
+  pay_method         VARCHAR(16)  NOT NULL COMMENT 'SCAN / CARD / BALANCE',
+  amount             BIGINT       NOT NULL COMMENT '单位分',
+  status             VARCHAR(16)  NOT NULL COMMENT 'PENDING / SUCCESS / FAILED / REFUNDED',
+  channel_id         VARCHAR(32)  DEFAULT NULL,
+  idempotency_key    VARCHAR(128) NOT NULL COMMENT '幂等号，重复请求返回首次结果',
+  paid_at            DATETIME(3)  DEFAULT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_payments_idem (tenant_id, idempotency_key),
+  KEY idx_payments_order (tenant_id, order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='支付流水（门店收银闭环落库点）';
+
+CREATE TABLE IF NOT EXISTS shifts (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  store_id           VARCHAR(32)  NOT NULL,
+  cashier_id         VARCHAR(32)  NOT NULL COMMENT '当班收银员',
+  start_at           DATETIME(3)  NOT NULL,
+  end_at             DATETIME(3)  DEFAULT NULL,
+  order_count        INT          NOT NULL DEFAULT 0,
+  total_amount       BIGINT       NOT NULL DEFAULT 0 COMMENT '当班汇总，单位分',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN / CLOSED',
+  closed_by          VARCHAR(32)  DEFAULT NULL COMMENT '确认交班的店长',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_shifts_store_time (tenant_id, store_id, start_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='班次与日结（交接班模块落库点）';
+
+CREATE TABLE IF NOT EXISTS report_daily_summaries (
+  id            VARCHAR(32)  NOT NULL,
+  tenant_id     VARCHAR(32)  NOT NULL,
+  store_id           VARCHAR(32)  NOT NULL,
+  stat_date          DATE         NOT NULL,
+  order_count        INT          NOT NULL DEFAULT 0,
+  amount             BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
+  refund_amount      BIGINT       NOT NULL DEFAULT 0 COMMENT '单位分',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_report_daily_summaries (tenant_id, store_id, stat_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='经营日报汇总（预聚合缓存，实时汇总为准，允许重算）';
 
 -- ============================================================
 -- 7. 初始化数据（INSERT IGNORE 保证脚本可重复执行，MySQL 8.0 无弃用警告）
@@ -547,7 +985,47 @@ INSERT IGNORE INTO sys_permission (id, module, name, is_fund, is_sensitive, desc
   ('org:approval:manage',           '组织与系统', '配置审批组',         0, 1, 'R2 依据'),
   ('transaction:order:view',        '交易',       '查看交易流水',       0, 0, ''),
   ('transaction:order:detail',      '交易',       '查看交易详情',       0, 0, ''),
-  ('transfer:view',                 '转账',       '查看转账单',         0, 0, '');
+  ('transfer:view',                 '转账',       '查看转账单',         0, 0, ''),
+  ('org:store:member:view', '组织与系统', '查看门店成员', 0, 0, ''),
+  ('org:store:member:edit', '组织与系统', '编辑门店成员', 0, 1, ''),
+  ('system:invoice:view', '组织与系统', '查看开票设置', 0, 0, ''),
+  ('system:invoice:edit', '组织与系统', '编辑开票设置', 0, 1, ''),
+  ('system:notification:view', '组织与系统', '查看通知模板', 0, 0, ''),
+  ('system:notification:edit', '组织与系统', '编辑通知模板', 0, 1, ''),
+  ('system:compliance:view', '组织与系统', '查看合规资料', 0, 0, ''),
+  ('system:compliance:edit', '组织与系统', '上传合规资料', 0, 1, ''),
+  ('system:login:log:view', '组织与系统', '查看登录日志', 0, 0, ''),
+  ('product:store:view', '商品', '查看商品适用门店', 0, 0, ''),
+  ('product:store:edit', '商品', '编辑商品适用门店', 0, 1, ''),
+  ('product:soldout:view', '商品', '查看今日售罄', 0, 0, ''),
+  ('member:level:view', '会员', '查看会员等级', 0, 0, ''),
+  ('channel:route:view', '渠道', '查看路由策略', 0, 0, ''),
+  ('channel:route:edit', '渠道', '编辑路由策略', 0, 1, ''),
+  ('channel:log:view', '渠道', '查看渠道日志', 0, 0, ''),
+  ('refund:view', '退款', '查看退款单', 0, 0, ''),
+  ('order:event:view', '交易', '查看订单事件', 0, 0, ''),
+  ('account:view', '分账', '查看账户', 0, 0, ''),
+  ('account:edit', '分账', '编辑账户', 1, 1, '资金类，强制审计'),
+  ('account:ledger:view', '分账', '查看账户流水', 0, 0, ''),
+  ('split:record:view', '分账', '查看分账记录', 0, 0, ''),
+  ('sub:merchant:view', '分账', '查看子商户', 0, 0, ''),
+  ('sub:merchant:edit', '分账', '编辑子商户', 0, 1, ''),
+  ('settle:rule:view', '清结算', '查看结算规则', 0, 0, ''),
+  ('settle:rule:edit', '清结算', '编辑结算规则', 0, 1, ''),
+  ('settle:batch:view', '清结算', '查看结算批次', 0, 0, ''),
+  ('settle:batch:run', '清结算', '生成结算批次', 1, 0, '资金类'),
+  ('settle:item:view', '清结算', '查看结算明细', 0, 0, ''),
+  ('reconcile:batch:view', '清结算', '查看对账批次', 0, 0, ''),
+  ('reconcile:batch:create', '清结算', '发起对账', 0, 0, ''),
+  ('reconcile:diff:view', '清结算', '查看对账差异', 0, 0, ''),
+  ('reconcile:diff:handle', '清结算', '处理对账差异', 0, 1, ''),
+  ('transfer:approval:view', '转账', '查看审批记录', 0, 0, ''),
+  ('risk:list:view', '风控', '查看黑白名单', 0, 0, ''),
+  ('risk:list:edit', '风控', '编辑黑白名单', 0, 1, ''),
+  ('open:key:create', '开放平台', '创建密钥', 0, 1, ''),
+  ('open:webhook:view', '开放平台', '查看回调地址', 0, 0, ''),
+  ('open:webhook:edit', '开放平台', '编辑回调地址', 0, 1, ''),
+  ('open:call:log:view', '开放平台', '查看调用日志', 0, 0, '');
 
 -- 资金类与授权类权限点批量授予超级管理员（示例，实际由初始化脚本全量授予）
 INSERT IGNORE INTO sys_role_permission (role_id, permission_id)
@@ -604,7 +1082,7 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- 落地备注
 -- ============================================================
 -- 1. 所有业务表必须带 tenant_id；MyBatis-Plus TenantLineInnerInterceptor 统一注入。
---    已在本机 MySQL 8.0.37 实跑验证：32 张表中仅 sys_permission / sys_sod_constraint /
+--    已在本机 MySQL 8.0.37 实跑验证：业务表全部带 tenant_id；仅 sys_permission / sys_sod_constraint /
 --    sys_role_permission / sys_approval_group_member 为系统级或关联表，无需 tenant_id，
 --    需加入租户拦截器忽略列表；audit_log 与 sys_* 内置表按需加入忽略列表。
 -- 2. 数据范围条件由 DataPermissionInterceptor 依据 sys_user_role.scope_type/scope_ids 追加，
@@ -614,6 +1092,9 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- 4. 额度规则：店长单笔退款 ≤ 50000 分直退，超过走 refund:approve；
 --    会员充值单笔 ≤ 100000 分；误充走原单冲正，不直接改余额。
 -- 5. 授权接口须先查 sys_sod_constraint，命中互斥则拒绝并记审计（deny_code=20005）。
--- 7. 契约冻结版 openapi.yaml v1.1.0 使用 47 个权限点，均已在 sys_permission seed 中；
---    另有 13 个规则层/后续端点权限点保留（如 refund:approve、risk:alert:ack）。
--- 8. JWT 只带 user_id / tenant_id / portal / perm_version，权限点由服务端按版本加载。
+-- 7. 契约 openapi.yaml v1.2.0 使用的权限点均已在 sys_permission seed 中；
+--    另有规则层权限点保留（如 refund:approve、risk:alert:ack）。
+-- 8. v1.2 口径：业务表统一复数；rule_snapshot 为只读历史快照，不随规则变更；
+--    report_daily_summaries 为预聚合缓存，实时汇总为准，允许重算覆盖；
+--    demo_bookings 暂不建（与「预约演示已作废」决策冲突，见核对报告 4.4）。
+-- 9. JWT 只带 user_id / tenant_id / portal / perm_version，权限点由服务端按版本加载。
