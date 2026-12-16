@@ -2,7 +2,7 @@
   <div class="store-layout">
     <aside class="store-side">
       <RouterLink to="/site" class="store-brand">
-        <span class="store-seal seal">禾</span>
+        <img class="store-logo" src="/logo.svg" alt="青禾支付云标志" />
         <div class="brand-text">
           <strong>门店终端</strong>
           <small>STORE TERMINAL</small>
@@ -25,6 +25,15 @@
           <span class="select-arrow">▾</span>
         </div>
         <div class="store-code">{{ store.currentStore.code }}</div>
+      </div>
+
+      <div class="shift-box">
+        <div class="shift-label">当班收银员</div>
+        <div class="shift-name">{{ terminal.currentShift.cashierName }}</div>
+        <div class="shift-meta">
+          {{ terminal.isManager ? '店长' : '店员' }} · {{ session?.name }} 在岗
+          <span v-if="terminal.soldOut" class="soldout-flag">今日售罄</span>
+        </div>
       </div>
 
       <nav class="store-menu">
@@ -58,11 +67,13 @@ import { computed } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { storePages } from '@/router'
 import { useDemoStore } from '@/stores/demo'
+import { useStoreTerminal } from '@/stores/storeTerminal'
 import { getSession, logout } from '@/api/auth'
 
 const route = useRoute()
 const router = useRouter()
 const store = useDemoStore()
+const terminal = useStoreTerminal()
 const activeKey = computed(() => (route.meta.tabKey as string) ?? 'cashier')
 const session = computed(() => getSession())
 
@@ -97,10 +108,29 @@ function onStoreChange(e: Event) {
   padding: 24px 22px;
   border-bottom: 1px solid var(--line);
 }
-.store-seal {
-  width: 34px;
-  height: 34px;
-  font-size: 14px;
+.store-logo {
+  width: 36px;
+  height: 36px;
+}
+.shift-box {
+  padding: 11px 22px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(236, 229, 214, 0.35);
+}
+.shift-label { font-size: 11px; color: var(--ink-faint); }
+.shift-name {
+  font-family: var(--font-serif);
+  font-size: 16px;
+  color: var(--ink);
+  margin-top: 3px;
+}
+.shift-meta { font-size: 10px; color: var(--ink-soft); margin-top: 4px; }
+.soldout-flag {
+  color: var(--cinnabar);
+  border: 1px solid var(--cinnabar);
+  border-radius: 2px;
+  padding: 0 4px;
+  margin-left: 4px;
 }
 .brand-text {
   display: flex;
@@ -177,14 +207,15 @@ function onStoreChange(e: Event) {
   letter-spacing: 0.5px;
 }
 .store-menu {
-  padding: 12px 0;
+  padding: 10px 0;
   flex: 1;
+  overflow-y: auto;
 }
 .menu-item {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 16px 22px;
+  gap: 12px;
+  padding: 12px 22px;
   color: var(--ink-soft);
   border-left: 3px solid transparent;
 }

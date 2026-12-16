@@ -38,7 +38,7 @@
           <div class="tip-title">演示账号（静态数据）</div>
           <div v-for="a in accounts" :key="a.username" class="tip-row">
             <span>{{ a.title }}</span>
-            <button type="button" @click="fillAccount(a.username)">{{ a.username }} / {{ a.password }}</button>
+            <button type="button" @click="fillAccount(a)">{{ a.username }} / {{ a.password }}</button>
           </div>
           <p class="tip-foot">当前为静态演示账号，后期接入数据库后替换为真实登录。</p>
         </div>
@@ -52,7 +52,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { demoAccounts, login, type LoginRole } from '@/api/auth'
+import { demoAccounts, login, type Account, type LoginRole } from '@/api/auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -69,9 +69,9 @@ const password = ref('')
 const error = ref('')
 const accounts = computed(() => demoAccounts(role.value))
 
-function fillAccount(value: string) {
-  username.value = value
-  password.value = '123456'
+function fillAccount(account: Account) {
+  username.value = account.username
+  password.value = account.password
   error.value = ''
 }
 

@@ -1,0 +1,128 @@
+/** 门店终端业务模型（金额单位：分） */
+
+export type PayMethod = 'scan' | 'card' | 'balance'
+export type OrderStatus = 'paid' | 'refunded'
+export type StaffLevel = 'manager' | 'clerk'
+export type MemberLevel = '普通' | '银卡' | '金卡'
+export type DeviceType = 'POS' | '收款码' | '平板'
+
+export const payMethodNames: Record<PayMethod, string> = {
+  scan: '扫码支付',
+  card: '银行卡',
+  balance: '会员储值',
+}
+
+export const memberLevelConfig: Record<MemberLevel, { discount: number; label: string }> = {
+  普通: { discount: 1, label: '无折扣' },
+  银卡: { discount: 0.95, label: '95 折' },
+  金卡: { discount: 0.9, label: '9 折' },
+}
+
+/** 商品 */
+export interface StoreProduct {
+  name: string
+  price: number
+  color: string
+}
+
+/** 订单明细行 */
+export interface OrderItem {
+  name: string
+  price: number
+  qty: number
+}
+
+/** 本店订单 */
+export interface StoreOrder {
+  id: string
+  orderNo: string
+  items: OrderItem[]
+  subtotal: number
+  discount: number
+  amount: number
+  method: PayMethod
+  memberId?: string
+  memberName?: string
+  status: OrderStatus
+  cashierId: string
+  cashierName: string
+  createdAt: string
+  refundAt?: string
+  refundBy?: string
+}
+
+/** 本店会员 */
+export interface StoreMember {
+  id: string
+  name: string
+  phone: string
+  level: MemberLevel
+  balance: number
+  createdAt: string
+}
+
+/** 会员充值 / 消费记录 */
+export interface MemberLog {
+  id: string
+  memberId: string
+  type: 'recharge' | 'consume'
+  amount: number
+  note: string
+  createdAt: string
+}
+
+/** 本店店员 */
+export interface StoreStaff {
+  id: string
+  name: string
+  phone: string
+  level: StaffLevel
+  status: 'active' | 'disabled'
+  onDuty: boolean
+  shift: string
+  createdAt: string
+}
+
+/** 终端设备 */
+export interface StoreDevice {
+  id: string
+  name: string
+  type: DeviceType
+  code: string
+  online: boolean
+  lastActive: string
+}
+
+/** 交接班记录 */
+export interface ShiftRecord {
+  id: string
+  date: string
+  cashierName: string
+  orders: number
+  received: number
+  refund: number
+  counted: number
+  difference: number
+  confirmedBy: string
+  confirmedAt: string
+}
+
+/** 当前班次 */
+export interface CurrentShift {
+  cashierId: string
+  cashierName: string
+  startedAt: string
+  orderCount: number
+}
+
+/** 门店状态快照（持久化用） */
+export interface StoreStateSnapshot {
+  orders: StoreOrder[]
+  members: StoreMember[]
+  memberLogs: MemberLog[]
+  staff: StoreStaff[]
+  devices: StoreDevice[]
+  shifts: ShiftRecord[]
+  currentShift: CurrentShift
+  soldOut: boolean
+}

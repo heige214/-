@@ -1,321 +1,362 @@
 <template>
   <div class="cashier">
-    <div class="cashier-head">
-      <h2>收银台</h2>
-      <span class="table-no">桌台 A08</span>
-    </div>
-
-    <div class="products">
-      <div v-for="p in products" :key="p.name" class="product paper-card" @click="add(p)">
-        <div class="drink" :style="{ background: p.color }">
-          <span class="cup" />
-          <span class="straw" />
-        </div>
-        <span class="product-name">{{ p.name }}</span>
-        <span class="product-price">¥{{ (p.price / 100).toFixed(2) }}</span>
-        <span v-if="countOf(p.name)" class="badge">{{ countOf(p.name) }}</span>
+    <div class="sv-head">
+      <div>
+        <h2 class="sv-title">工作台 · 收银台</h2>
+        <p class="sv-sub">点单、识别会员自动打折、选择支付方式并开具收款凭证</p>
+      </div>
+      <div class="sv-actions">
+        <span v-if="terminal.soldOut" class="sv-tag danger">本店今日售罄</span>
+        <button
+          v-if="terminal.isManager"
+          class="sv-btn"
+          :class="{ danger: terminal.soldOut }"
+          @click="onToggleSoldOut"
+        >{{ terminal.soldOut ? '取消售罄标记' : '标记本店今日售罄' }}</button>
       </div>
     </div>
 
-    <div class="cart paper-card">
-      <div class="cart-title">已选商品</div>
-      <div v-if="cart.length" class="cart-list">
-        <div v-for="line in cart" :key="line.name" class="cart-line">
-          <span class="cart-name">{{ line.name }}</span>
-          <div class="stepper">
-            <button @click="minus(line.name)">−</button>
-            <span>{{ line.qty }}</span>
-            <button @click="add(line.product)">+</button>
+    <div v-if="!terminal.isManager" class="sv-notice">
+      <span class="nt-tag">店员</span>
+      可正常点单收银；「本店今日售罄」仅店长可标记。
+    </div>
+
+    <div class="cashier-grid">
+      <!-- 商品区 -->
+      <section class="paper-card sv-panel product-panel">
+        <div class="sv-panel-title">选择商品 <small>点击加入订单</small></div>
+        <div class="products">
+          <div
+            v-for="p in terminal.products"
+            :key="p.name"
+            class="product"
+            @click="add(p)"
+          >
+            <div class="drink" :style="{ background: p.color }">
+              <span class="cup" /><span class="straw" />
+            </div>
+            <span class="product-name">{{ p.name }}</span>
+            <span class="product-price">¥{{ fen(p.price) }}</span>
+            <span v-if="countOf(p.name)" class="badge">{{ countOf(p.name) }}</span>
           </div>
-          <span class="cart-amount">¥{{ ((line.product.price * line.qty) / 100).toFixed(2) }}</span>
         </div>
-      </div>
-      <div v-else class="cart-empty">点击上方商品加入订单</div>
-      <div class="cart-row">
-        <span>合计</span>
-        <strong class="total">¥{{ (total / 100).toFixed(2) }}</strong>
-      </div>
-      <button class="pay-btn" :disabled="!cart.length" @click="openPay">扫码收款</button>
+      </section>
+
+      <!-- 订单区 -->
+      <section class="paper-card sv-panel order-panel">
+        <div class="sv-panel-title">当前订单 <small>{{ terminal.currentShift.cashierName }} 当班</small></div>
+
+        <div v-if="cart.length" class="cart-list">
+          <div v-for="line in cart" :key="line.name" class="cart-line">
+            <span class="cart-name">{{ line.name }}</span>
+            <div class="stepper">
+              <button aria-label="减少" @click="minus(line.name)">−</button>
+              <span>{{ line.qty }}</span>
+              <button aria-label="增加" @click="add(line.product)">+</button>
+            </div>
+            <span class="cart-amount">¥{{ fen(line.product.price * line.qty) }}</span>
+          </div>
+        </div>
+        <div v-else class="cart-empty">点击左侧商品加入订单</div>
+
+        <!-- 会员识别 -->
+        <div class="member-box">
+          <div class="box-label">识别会员 <small>自动按等级打折</small></div>
+          <div class="member-search">
+            <input
+              v-model="memberPhone"
+              class="sv-input"
+              placeholder="输入手机号搜索会员"
+              @keyup.enter="searchMember"
+            />
+            <button class="sv-btn" @click="searchMember">识别</button>
+          </div>
+          <div v-if="memberHint" class="sv-error" style="margin: 8px 0 0">{{ memberHint }}</div>
+          <div v-if="member" class="member-card">
+            <div class="member-info">
+              <strong>{{ member.name }}</strong>
+              <span class="sv-tag info">{{ member.level }} · {{ memberLevelConfig[member.level].label }}</span>
+            </div>
+            <div class="member-meta">
+              储值余额 ¥{{ fen(member.balance) }} · {{ member.phone }}
+            </div>
+            <button class="sv-btn sm ghost" @click="clearMember">取消识别</button>
+          </div>
+        </div>
+
+        <!-- 支付方式 -->
+        <div class="pay-methods">
+          <div class="box-label">支付方式</div>
+          <div class="method-row">
+            <button
+              v-for="m in methods"
+              :key="m.key"
+              class="method"
+              :class="{ active: payMethod === m.key }"
+              :disabled="m.key === 'balance' && !member"
+              @click="payMethod = m.key"
+            >
+              <span class="method-icon">{{ m.icon }}</span>{{ m.label }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 金额汇总 -->
+        <div class="amount-box">
+          <div class="amount-line"><span>原价合计</span><span>¥{{ fen(subtotal) }}</span></div>
+          <div v-if="discount > 0" class="amount-line off">
+            <span>会员优惠（{{ memberLevelConfig[member!.level].label }}）</span>
+            <span>− ¥{{ fen(discount) }}</span>
+          </div>
+          <div class="amount-total"><span>应收</span><strong>¥{{ fen(total) }}</strong></div>
+        </div>
+
+        <button class="pay-btn" :disabled="!cart.length || terminal.soldOut" @click="submitOrder">
+          {{ terminal.soldOut ? '本店今日已售罄' : '确认收款' }}
+        </button>
+      </section>
     </div>
 
-    <el-dialog v-model="payVisible" title="收款成功" width="86%" align-center>
-      <div class="receipt">
-        <span class="receipt-seal seal" :class="{ stamped: stamped }">收讫</span>
-        <p class="receipt-shop">青禾支付云 · 西湖路店</p>
-        <p class="receipt-amount">¥{{ (total / 100).toFixed(2) }}</p>
+    <!-- 收款凭证 -->
+    <StoreModal v-model="receiptVisible" title="收款凭证">
+      <div v-if="lastOrder" class="receipt">
+        <span class="receipt-seal seal" :class="{ stamped }">收讫</span>
+        <p class="receipt-shop">青禾支付云 · {{ demo.currentStore.name }}</p>
+        <p class="receipt-amount">¥{{ fen(lastOrder.amount) }}</p>
         <div class="receipt-divider">· · · · · · · ·</div>
-        <p v-for="line in cart" :key="line.name" class="receipt-line">
+        <div class="receipt-row"><span>订单号</span><span>{{ lastOrder.orderNo }}</span></div>
+        <div class="receipt-row"><span>支付方式</span><span>{{ payMethodNames[lastOrder.method] }}</span></div>
+        <div v-if="lastOrder.memberName" class="receipt-row"><span>会员</span><span>{{ lastOrder.memberName }}</span></div>
+        <div class="receipt-row"><span>收银员</span><span>{{ lastOrder.cashierName }}</span></div>
+        <div class="receipt-row"><span>时间</span><span>{{ lastOrder.createdAt }}</span></div>
+        <div class="receipt-divider">· · · · · · · ·</div>
+        <p v-for="line in lastOrder.items" :key="line.name" class="receipt-line">
           <span>{{ line.name }} ×{{ line.qty }}</span>
-          <span>¥{{ ((line.product.price * line.qty) / 100).toFixed(2) }}</span>
+          <span>¥{{ fen(line.price * line.qty) }}</span>
         </p>
-        <small>演示数据 · 模拟支付</small>
+        <div v-if="lastOrder.discount > 0" class="receipt-line off">
+          <span>会员优惠</span><span>− ¥{{ fen(lastOrder.discount) }}</span>
+        </div>
+        <small>本凭证为演示数据 · 已记入本店流水</small>
       </div>
-    </el-dialog>
+      <template #footer>
+        <button class="sv-btn" @click="receiptVisible = false">关闭</button>
+        <button class="sv-btn primary" @click="receiptVisible = false">完成</button>
+      </template>
+    </StoreModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
+import StoreModal from '@/components/store/StoreModal.vue'
+import { toast } from '@/composables/useToast'
+import { useDemoStore } from '@/stores/demo'
+import { useStoreTerminal } from '@/stores/storeTerminal'
+import { memberLevelConfig, payMethodNames, type PayMethod, type StoreMember, type StoreOrder, type StoreProduct } from '@/types/store'
 
-interface Product {
-  name: string
-  price: number
-  color: string
-}
-interface CartLine {
-  name: string
-  product: Product
-  qty: number
-}
+const demo = useDemoStore()
+const terminal = useStoreTerminal()
 
-const products: Product[] = [
-  { name: '茉莉奶绿', price: 1800, color: '#cfe0c3' },
-  { name: '乌龙拿铁', price: 2200, color: '#e2cfb8' },
-  { name: '杨枝甘露', price: 2600, color: '#f2d9a8' },
-  { name: '柠檬红茶', price: 1600, color: '#e8dda6' },
+const fen = (v: number) => (v / 100).toFixed(2)
+
+interface CartLine { name: string; product: StoreProduct; qty: number }
+const cart = ref<CartLine[]>([])
+const memberPhone = ref('')
+const memberHint = ref('')
+const member = ref<StoreMember | null>(null)
+const payMethod = ref<PayMethod>('scan')
+const receiptVisible = ref(false)
+const stamped = ref(false)
+const lastOrder = ref<StoreOrder | null>(null)
+
+const methods = [
+  { key: 'scan' as const, label: '扫码支付', icon: '▦' },
+  { key: 'card' as const, label: '银行卡', icon: '▤' },
+  { key: 'balance' as const, label: '会员储值', icon: '☺' },
 ]
 
-const cart = ref<CartLine[]>([])
-const payVisible = ref(false)
-const stamped = ref(false)
-
-function add(product: Product) {
+function add(product: StoreProduct) {
   const line = cart.value.find((l) => l.name === product.name)
   if (line) line.qty += 1
   else cart.value.push({ name: product.name, product, qty: 1 })
 }
-
 function minus(name: string) {
   const line = cart.value.find((l) => l.name === name)
   if (!line) return
   line.qty -= 1
   if (line.qty <= 0) cart.value = cart.value.filter((l) => l.name !== name)
 }
+const countOf = (name: string) => cart.value.find((l) => l.name === name)?.qty ?? 0
 
-function countOf(name: string) {
-  return cart.value.find((l) => l.name === name)?.qty ?? 0
+const subtotal = computed(() => cart.value.reduce((s, l) => s + l.product.price * l.qty, 0))
+const discount = computed(() =>
+  member.value ? Math.round(subtotal.value * (1 - memberLevelConfig[member.value.level].discount)) : 0,
+)
+const total = computed(() => subtotal.value - discount.value)
+
+function searchMember() {
+  memberHint.value = ''
+  const key = memberPhone.value.trim()
+  if (!key) { memberHint.value = '请输入手机号'; return }
+  const found = terminal.members.find((m) => m.phone.includes(key) || m.name.includes(key))
+  if (!found) { memberHint.value = '未找到该会员'; member.value = null; return }
+  member.value = found
+  toast(`已识别会员 ${found.name} · ${memberLevelConfig[found.level].label}`)
+}
+function clearMember() {
+  member.value = null
+  memberPhone.value = ''
+  if (payMethod.value === 'balance') payMethod.value = 'scan'
 }
 
-const total = computed(() => cart.value.reduce((sum, l) => sum + l.product.price * l.qty, 0))
+function onToggleSoldOut() {
+  const ok = terminal.toggleSoldOut()
+  toast(ok ? (terminal.soldOut ? '已标记本店今日售罄' : '已取消售罄标记') : '仅店长可操作', !ok)
+}
 
-async function openPay() {
+async function submitOrder() {
+  const result = terminal.createOrder({
+    items: cart.value.map((l) => ({ name: l.name, price: l.product.price, qty: l.qty })),
+    method: payMethod.value,
+    memberId: member.value?.id,
+  })
+  if (!result.ok) { toast(result.message, true); return }
+  lastOrder.value = result.order ?? null
+  cart.value = []
+  clearMember()
+  payMethod.value = 'scan'
   stamped.value = false
-  payVisible.value = true
+  receiptVisible.value = true
   await nextTick()
-  setTimeout(() => {
-    stamped.value = true
-  }, 260)
+  setTimeout(() => { stamped.value = true }, 260)
+  toast('收款成功，已记入本店流水')
 }
 </script>
 
 <style scoped>
-.cashier-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 14px;
+.cashier-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(340px, 0.9fr);
+  gap: 14px;
+  align-items: start;
 }
-h2 {
-  font-family: var(--font-serif);
-  font-size: 18px;
-  margin: 0;
-  font-weight: 500;
-}
-.table-no {
-  font-size: 12px;
-  color: var(--ink-soft);
-}
+.product-panel, .order-panel { margin-bottom: 0; }
 .products {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
-  margin-bottom: 16px;
 }
 .product {
-  padding: 14px;
+  padding: 14px 10px;
   position: relative;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  transition: transform 0.15s;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--paper-card);
+  transition: transform 0.15s, border-color 0.15s;
 }
-.product:active {
-  transform: scale(0.97);
-}
+.product:hover { border-color: var(--cinnabar); }
+.product:active { transform: scale(0.97); }
 .drink {
-  width: 46px;
-  height: 56px;
+  width: 40px;
+  height: 50px;
   border-radius: 6px 6px 12px 12px;
   position: relative;
   border: 1px solid rgba(0, 0, 0, 0.08);
 }
 .cup {
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  top: 6px;
-  bottom: 6px;
-  border-radius: 4px 4px 9px 9px;
-  background: rgba(255, 255, 255, 0.35);
+  position: absolute; left: 5px; right: 5px; top: 5px; bottom: 5px;
+  border-radius: 4px 4px 9px 9px; background: rgba(255, 255, 255, 0.35);
 }
 .straw {
-  position: absolute;
-  width: 5px;
-  height: 22px;
-  background: var(--cinnabar);
-  top: -12px;
-  left: 28px;
-  transform: rotate(12deg);
-  border-radius: 2px;
+  position: absolute; width: 4px; height: 20px; background: var(--cinnabar);
+  top: -11px; left: 24px; transform: rotate(12deg); border-radius: 2px;
 }
-.product-name {
-  font-size: 13px;
-}
-.product-price {
-  color: var(--cinnabar);
-  font-weight: 600;
-}
+.product-name { font-size: 12px; }
+.product-price { color: var(--cinnabar); font-weight: 600; font-size: 13px; }
 .badge {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border-radius: 9px;
-  background: var(--cinnabar);
-  color: #fff;
-  font-size: 11px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  position: absolute; top: 5px; right: 5px; min-width: 18px; height: 18px;
+  padding: 0 4px; border-radius: 9px; background: var(--cinnabar); color: #fff;
+  font-size: 11px; display: flex; align-items: center; justify-content: center;
 }
-.cart {
-  padding: 16px;
-}
-.cart-title {
-  font-family: var(--font-serif);
-  font-size: 14px;
-  margin-bottom: 10px;
-}
-.cart-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.cart-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
-.cart-name {
-  flex: 1;
-}
-.stepper {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+.cart-list { display: flex; flex-direction: column; gap: 8px; min-height: 48px; }
+.cart-line { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.cart-name { flex: 1; }
+.stepper { display: flex; align-items: center; gap: 8px; }
 .stepper button {
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--line);
-  background: var(--paper-card);
-  border-radius: 3px;
-  cursor: pointer;
-  color: var(--ink);
-  font-size: 14px;
-  line-height: 1;
+  width: 22px; height: 22px; border: 1px solid var(--line);
+  background: var(--paper-card); border-radius: 3px; cursor: pointer;
+  color: var(--ink); font-size: 14px; line-height: 1;
 }
-.cart-amount {
-  width: 60px;
-  text-align: right;
-}
+.cart-amount { width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
 .cart-empty {
-  padding: 16px 0;
-  text-align: center;
+  padding: 16px 0; text-align: center; font-size: 12px; color: var(--ink-faint);
+  border: 1px dashed var(--line); border-radius: 3px;
+}
+.box-label {
+  font-size: 12px; color: var(--ink-soft); margin: 16px 0 8px;
+  display: flex; justify-content: space-between; align-items: center;
+}
+.box-label small { font-size: 10px; color: var(--ink-faint); }
+.member-box, .pay-methods { border-top: 1px dashed var(--line); }
+.member-search { display: flex; gap: 8px; }
+.member-search .sv-input { flex: 1; min-width: 0; }
+.member-card {
+  margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 3px; background: rgba(17, 94, 89, 0.04);
+  position: relative;
+}
+.member-info { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.member-meta { font-size: 11px; color: var(--ink-soft); margin: 6px 0 8px; }
+.method-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.method {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  height: 38px; font-size: 12px; font-family: inherit; cursor: pointer;
+  color: var(--ink-soft); background: var(--paper-card);
+  border: 1px solid var(--line-strong); border-radius: 3px;
+}
+.method:hover:not(:disabled) { border-color: var(--cinnabar); }
+.method.active { color: #115e59; border-color: #115e59; background: rgba(17, 94, 89, 0.07); font-weight: 600; }
+.method:disabled { opacity: 0.4; cursor: not-allowed; }
+.method-icon { font-size: 14px; }
+.amount-box {
+  margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--line-strong);
   font-size: 12px;
-  color: var(--ink-faint);
 }
-.cart-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--line);
-  font-size: 13px;
-}
-.total {
-  font-size: 20px;
-  color: var(--cinnabar);
-  font-variant-numeric: tabular-nums;
-}
+.amount-line, .amount-total { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.amount-line { color: var(--ink-soft); margin-bottom: 6px; }
+.amount-line.off { color: var(--success); }
+.amount-total { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.amount-total strong { font-size: 24px; color: var(--cinnabar); font-variant-numeric: tabular-nums; }
 .pay-btn {
-  width: 100%;
-  padding: 12px;
-  margin-top: 12px;
-  background: var(--cinnabar);
-  color: #fff;
-  border: none;
-  border-radius: 4px;
-  font-size: 14px;
-  cursor: pointer;
-  font-family: inherit;
+  width: 100%; padding: 12px; margin-top: 14px; background: var(--cinnabar);
+  color: #fff; border: none; border-radius: 4px; font-size: 14px;
+  cursor: pointer; font-family: inherit;
 }
-.pay-btn:disabled {
-  background: var(--line-strong);
-  cursor: not-allowed;
-}
-.receipt {
-  text-align: center;
-  padding: 8px 0;
-  font-family: var(--font-serif);
-}
+.pay-btn:disabled { background: var(--line-strong); cursor: not-allowed; }
+.receipt { text-align: center; padding: 6px 0; font-family: var(--font-serif); }
 .receipt-seal {
-  width: 56px;
-  height: 56px;
-  font-size: 15px;
-  margin: 0 auto 14px;
-  border-radius: 50%;
-  opacity: 0;
-  transform: scale(2) rotate(-20deg);
+  width: 54px; height: 54px; font-size: 15px; margin: 0 auto 14px;
+  border-radius: 50%; opacity: 0; transform: scale(2) rotate(-20deg);
   transition: opacity 0.25s, transform 0.25s cubic-bezier(0.2, 1.4, 0.4, 1);
 }
-.receipt-seal.stamped {
-  opacity: 1;
-  transform: scale(1) rotate(-8deg);
+.receipt-seal.stamped { opacity: 1; transform: scale(1) rotate(-8deg); }
+.receipt-shop { font-size: 13px; color: var(--ink-soft); margin: 4px 0; }
+.receipt-amount { font-size: 30px; color: var(--cinnabar); margin: 8px 0; }
+.receipt-divider { color: var(--ink-faint); font-size: 11px; letter-spacing: 2px; margin: 10px 0; }
+.receipt-row, .receipt-line {
+  display: flex; justify-content: space-between; font-size: 12px; margin: 5px 0;
 }
-.receipt-shop {
-  font-size: 13px;
-  color: var(--ink-soft);
-  margin: 4px 0;
-}
-.receipt-amount {
-  font-size: 30px;
-  color: var(--cinnabar);
-  margin: 8px 0;
-}
-.receipt-divider {
-  color: var(--ink-faint);
-  font-size: 11px;
-  letter-spacing: 2px;
-  margin: 10px 0;
-}
-.receipt-line {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  margin: 4px 0;
-  padding: 0 12px;
-}
-.receipt small {
-  display: block;
-  margin-top: 14px;
-  color: var(--ink-faint);
-  font-family: var(--font-sans);
+.receipt-row span:first-child { color: var(--ink-soft); }
+.receipt-line.off { color: var(--success); }
+.receipt small { display: block; margin-top: 14px; color: var(--ink-faint); font-family: var(--font-sans); }
+@media (max-width: 1100px) {
+  .cashier-grid { grid-template-columns: 1fr; }
+  .products { grid-template-columns: repeat(4, 1fr); }
 }
 </style>
