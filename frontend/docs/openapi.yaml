@@ -2680,6 +2680,135 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
 
+  /admin/members:
+    get:
+      tags: [会员与商品]
+      summary: 管理后台会员分页查询（按当前管理员租户隔离）
+      x-required-permission: member:info:view
+      parameters:
+        - name: keyword
+          in: query
+          description: 姓名 / 手机号 / 会员号
+          schema: { type: string }
+        - name: levelId
+          in: query
+          description: 会员等级 ID（member_levels.id）
+          schema: { type: string }
+        - name: status
+          in: query
+          description: 会员状态（1 正常 / 0 停用）
+          schema: { type: integer, enum: [0, 1] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminMemberPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminMemberPage" }
+
+  /admin/member-levels:
+    get:
+      tags: [会员与商品]
+      summary: 会员等级列表（名称 / 折扣率 / 升级条件）
+      x-required-permission: member:level:view
+      responses:
+        "200":
+          description: 成功，data 为 AdminMemberLevel 数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminMemberLevel" }
+
+  /admin/members/{id}/wallet-transactions:
+    get:
+      tags: [会员与商品]
+      summary: 会员储值流水（带符号金额，关联订单号）
+      x-required-permission: member:record:view
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 AdminWalletTransaction 数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminWalletTransaction" }
+
+  /admin/products:
+    get:
+      tags: [会员与商品]
+      summary: 管理后台商品分页查询
+      x-required-permission: product:info:view
+      parameters:
+        - name: keyword
+          in: query
+          description: 商品名称关键词
+          schema: { type: string }
+        - name: status
+          in: query
+          description: 上下架状态
+          schema: { type: string, enum: [ON, OFF] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminProductPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminProductPage" }
+
+  /admin/products/{id}/stores:
+    get:
+      tags: [会员与商品]
+      summary: 商品适用门店
+      x-required-permission: product:store:view
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 AdminProductStore 数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminProductStore" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3074,3 +3203,87 @@ components:
             properties:
               label: { type: string }
               amount: { type: integer, format: int64 }
+    AdminMemberItem:
+      type: object
+      description: 管理后台会员列表项（GET /admin/members；金额单位分）
+      properties:
+        id: { type: string }
+        memberNo: { type: string }
+        name: { type: string }
+        phone: { type: string }
+        levelId: { type: string }
+        levelName: { type: string, description: 等级中文名 }
+        discountRate: { type: integer, description: 折扣率百分比整数，95=95折 }
+        storeId: { type: string }
+        storeName: { type: string, description: 归属门店名 }
+        balance: { type: integer, format: int64, description: 储值余额，单位分 }
+        totalConsumed: { type: integer, format: int64, description: 累计消费，单位分 }
+        status: { type: integer, description: 1 正常 / 0 停用 }
+        createdAt: { type: string }
+
+    AdminMemberPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminMemberItem" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminMemberLevel:
+      type: object
+      description: 会员等级（GET /admin/member-levels）
+      properties:
+        id: { type: string }
+        name: { type: string }
+        discountRate: { type: integer, description: 折扣率百分比整数，95=95折 }
+        upgradeCondition: { type: string, description: 升级条件 }
+
+    AdminWalletTransaction:
+      type: object
+      description: 储值流水（GET /admin/members/{id}/wallet-transactions）
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [RECHARGE, CONSUME, REFUND_REVERSE] }
+        typeLabel: { type: string, description: 类型中文名 }
+        amount: { type: integer, format: int64, description: 带符号金额，单位分，消费为负 }
+        balanceAfter: { type: integer, format: int64, description: 变动后余额，单位分 }
+        orderId: { type: string }
+        orderNo: { type: string, description: 关联订单号 }
+        createdAt: { type: string }
+
+    AdminProductItem:
+      type: object
+      description: 管理后台商品列表项（GET /admin/products；金额单位分）
+      properties:
+        id: { type: string }
+        name: { type: string }
+        category: { type: string }
+        price: { type: integer, format: int64, description: 售价，单位分 }
+        color: { type: string }
+        sortNo: { type: integer }
+        spec: { type: string }
+        imageUrl: { type: string }
+        status: { type: string, enum: [ON, OFF] }
+        createdAt: { type: string }
+
+    AdminProductPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminProductItem" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminProductStore:
+      type: object
+      description: 商品适用门店（GET /admin/products/{id}/stores）
+      properties:
+        productId: { type: string }
+        storeId: { type: string }
+        storeCode: { type: string }
+        storeName: { type: string }
+        status: { type: integer, description: 关联状态 1 适用 / 0 停用 }
