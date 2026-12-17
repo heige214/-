@@ -58,15 +58,15 @@ import { computed, onMounted, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { storePages } from '@/router'
 import { useStoreTerminal } from '@/stores/storeTerminal'
-import { getSession, logout } from '@/api/auth'
+import { can, getSession, isManager, logout } from '@/api/auth'
 
 const route = useRoute()
 const router = useRouter()
 const terminal = useStoreTerminal()
 const activeKey = computed(() => (route.meta.tabKey as string) ?? 'cashier')
 const session = computed(() => getSession())
-/** 按身份过滤菜单：managerOnly 的模块店员不显示 */
-const visiblePages = computed(() => storePages.filter((p) => !p.managerOnly || terminal.isManager))
+/** 按权限点 + 身份过滤菜单：managerOnly 的模块（本店流水）店员不显示，避免点了被路由守卫弹回 */
+const visiblePages = computed(() => storePages.filter((p) => can(p.permission) && (!p.managerOnly || isManager())))
 
 function loadData() {
   if (!getSession()?.token) return

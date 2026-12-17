@@ -1,66 +1,61 @@
 /**
- * 门店终端登录数据层（对接真实后端）
- *
- * - 登录：POST /api/v1/auth/login 换取 JWT → GET /api/v1/auth/me 取员工信息 → 登录态存 localStorage
- * - 注册：门店终端无自助注册，由店长在「本店店员」页开通店员账号（见 src/api/staff.ts）
- * - 登录态是响应式的（src/api/session.ts），退出或切换账号后 isManager 等权限判断立即生效
+ * 登录数据层（v1.2 RBAC）
+ * - POST /auth/login 带 X-Portal → JWT
+ * - GET /auth/me + /auth/me/permissions 拉取角色与权限点
+ * - 权限点仅作前端体验层，服务端每次读写重复完整校验
  */
-
 import { ApiError, http } from './http'
 import { getSession, getToken, sessionRef, setSession, type LoginRole, type Session } from './session'
-import type { StaffLevel } from '@/types/store'
 
 export type { LoginRole, Session }
 export { getSession, getToken }
 
-export interface LoginResult {
-  ok: boolean
-  message: string
-  session?: Session
-}
+export interface LoginResult { ok: boolean; message: string; session?: Session }
 
-interface TokenResponse {
-  accessToken: string
-  expiresIn: number
-}
-
+interface TokenResponse { accessToken: string; expiresIn: number }
 interface MeResponse {
-  id: string
-  username: string
-  name: string
-  phone: string
-  role: StaffLevel
-  storeId: string
-  storeName?: string
-  storeCode?: string
-  title: string
+  id: string; username: string; name: string; phone: string; role: string
+  storeId?: string; storeName?: string; storeCode?: string; title: string; status: number
+}
+interface PermResponse {
+  user: MeResponse
+  portal: 'ADMIN' | 'STORE'
+  roles: string[]
+  permissions: string[]
+  permVersion: number
+  scopeType?: string
+  scopeIds?: string[]
+  tenantId?: string
+  storeId?: string
 }
 
-/** 登录：账号为手机号，密码由后端 BCrypt 校验 */
 export async function login(username: string, password: string, expectRole?: LoginRole): Promise<LoginResult> {
   if (!username.trim()) return { ok: false, message: '请输入账号' }
   if (!password) return { ok: false, message: '请输入密码' }
-  if (expectRole === 'admin') {
-    return { ok: false, message: '企业后台暂未接入，请使用门店终端账号登录' }
-  }
-
+  const portal: 'ADMIN' | 'STORE' = expectRole === 'admin' ? 'ADMIN' : 'STORE'
   try {
     const tokenRes = await http<TokenResponse>('/auth/login', {
-      method: 'POST',
-      body: { username: username.trim(), password },
+      method: 'POST', body: { username: username.trim(), password }, portal,
     })
-    const me = await http<MeResponse>('/auth/me', { token: tokenRes.accessToken })
+    const token = tokenRes.accessToken
+    const ctx = await http<PermResponse>('/auth/me/permissions', { token, portal })
     const session: Session = {
-      token: tokenRes.accessToken,
-      username: me.username,
-      role: 'store',
-      name: me.name,
-      title: me.title,
-      staffLevel: me.role,
-      staffId: me.id,
-      storeId: me.storeId,
-      storeName: me.storeName,
-      storeCode: me.storeCode,
+      token,
+      username: ctx.user.username,
+      role: portal === 'ADMIN' ? 'admin' : 'store',
+      name: ctx.user.name,
+      title: ctx.user.title,
+      staffLevel: ctx.user.role === 'manager' ? 'manager' : 'clerk',
+      staffId: ctx.user.id,
+      storeId: ctx.user.storeId,
+      storeName: ctx.user.storeName,
+      storeCode: ctx.user.storeCode,
+      portal: ctx.portal,
+      roles: ctx.roles,
+      permissions: ctx.permissions,
+      permVersion: ctx.permVersion,
+      scopeType: ctx.scopeType,
+      scopeIds: ctx.scopeIds,
       loginAt: new Date().toISOString(),
     }
     setSession(session)
@@ -70,22 +65,27 @@ export async function login(username: string, password: string, expectRole?: Log
   }
 }
 
-/** 校验登录态并匹配角色，供路由守卫使用 */
-export function hasAccess(role: LoginRole): boolean {
-  const session = sessionRef.value
-  return !!session && session.role === role && !!session.token
+/** 是否拥有权限点（体验层；服务端会重复校验） */
+export function can(permission: string): boolean {
+  return sessionRef.value?.permissions?.includes(permission) ?? false
 }
 
-/** 门店终端是否为店长身份（响应式，可在 computed 中安全使用） */
+/** 是否拥有角色 */
+export function hasRole(role: string): boolean {
+  return sessionRef.value?.roles?.includes(role) ?? false
+}
+
+export function hasAccess(role: LoginRole): boolean {
+  const s = sessionRef.value
+  return !!s && s.role === role && !!s.token
+}
+
 export function isManager(): boolean {
   return sessionRef.value?.staffLevel === 'manager'
 }
 
-/** 退出登录：清本地登录态并通知后端（JWT 无状态，后端仅留痕） */
 export function logout(): void {
   const token = getToken()
   setSession(null)
-  if (token) {
-    void http('/auth/logout', { method: 'POST', token }).catch(() => undefined)
-  }
+  if (token) void http('/auth/logout', { method: 'POST', token }).catch(() => undefined)
 }

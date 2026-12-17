@@ -1,6 +1,17 @@
--- 青禾支付云 · 权限模型表结构初稿
+-- 青禾支付云 · 权限模型表结构（最终版 v1.3 · 2026-12-17 定稿）
 -- MySQL 8.0 / InnoDB / utf8mb4
--- 版本 v1.2 · 业务表设计核对报告 K1/K2 落地版 · 2026-12-16
+-- 定稿口径（与门店终端实际规则一致）：
+--   1) 交班：仅当班收银员本人确认（店员或店长被设为当班时均可，shift:close:confirm 两角色都有；
+--      非当班的店长仍只读）；班次表保存实收/退款/实点/差异/确认人/确认时间快照。
+--   2) 本店流水仅店长：flow:view / flow:detail:view 仅 STORE_MANAGER，店员无。
+--   3) 终端设备：店长可登记本店设备并切换在线/离线（device:info:update），店员只读；
+--      设备有 name，类型支持 POS / QRCODE / TABLET / PRINTER。
+--   4) 商品：店长可新增商品（product:info:create），商品带 color / sort_no，经 product_stores 归属门店。
+--   5) 今日售罄：门店级口径，stores.sold_out_date = 当天则全店停单（store_product_soldout 预留按商品口径）。
+--   6) 账号：STORE 端登录账号 = 手机号并写入 sys_user.username；在岗由 OPEN 班次推导，
+--      store_members 不存 on_duty；角色同时落 store_members.in_store_role 与 sys_user_role（同事务维护）。
+--   7) 会员租户级唯一（tenant_id, phone）；等级用 member_levels；储值流水必带 idempotency_key。
+--   8) 订单状态 PENDING/SUCCESS/REFUNDED/CLOSED；全额退款更新 orders.status=REFUNDED 并写 refunds。
 -- 约定：金额一律 BIGINT 存「分」；时间 DATETIME(3)；主键 VARCHAR(32) 与接口契约 id:string 一致；
 --       所有业务表必须带 tenant_id，由 MyBatis-Plus TenantLineInnerInterceptor 强制注入。
 
@@ -38,7 +49,7 @@ CREATE TABLE IF NOT EXISTS sys_scope_resource (
 CREATE TABLE IF NOT EXISTS sys_user (
   id            VARCHAR(32)  NOT NULL COMMENT '用户ID',
   tenant_id     VARCHAR(32)  NOT NULL COMMENT '租户ID，跨企业隔离根字段',
-  username      VARCHAR(64)  NOT NULL COMMENT '登录账号',
+  username      VARCHAR(64)  NOT NULL COMMENT '登录账号（STORE 端 = 手机号，与 username 同值）',
   password_hash VARCHAR(128) NOT NULL COMMENT 'BCrypt 哈希，禁止明文',
   real_name     VARCHAR(64)  NOT NULL COMMENT '姓名',
   phone         VARCHAR(20)  DEFAULT NULL COMMENT '手机号，店员账号即以此登录',
@@ -168,6 +179,7 @@ CREATE TABLE IF NOT EXISTS approval_step (
 CREATE TABLE IF NOT EXISTS audit_log (
   id            BIGINT       NOT NULL AUTO_INCREMENT,
   tenant_id     VARCHAR(32)  NOT NULL,
+  store_id      VARCHAR(32)  DEFAULT NULL COMMENT '操作门店（门店端必填，后台跨店可空）',
   actor_id      VARCHAR(32)  NOT NULL,
   portal        VARCHAR(16)  NOT NULL,
   role_snapshot JSON         DEFAULT NULL COMMENT '操作时角色快照',
@@ -186,6 +198,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   KEY idx_audit_tenant_time (tenant_id, created_at),
+  KEY idx_audit_store_time (tenant_id, store_id, created_at),
   KEY idx_audit_actor (tenant_id, actor_id),
   KEY idx_audit_trace (trace_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='只追加审计日志';
@@ -208,6 +221,7 @@ CREATE TABLE IF NOT EXISTS stores (
   region_id          VARCHAR(32)  DEFAULT NULL COMMENT '数据范围 REGION 关联',
   address            VARCHAR(255) DEFAULT NULL,
   status             VARCHAR(16)  NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN / CLOSED / SUSPENDED',
+  sold_out_date      DATE         DEFAULT NULL COMMENT '本店今日售罄日期（=当天则全店停单，隔天自动失效）',
   today_amount       BIGINT       NOT NULL DEFAULT 0 COMMENT '当日营业额，单位分',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
@@ -220,19 +234,19 @@ CREATE TABLE IF NOT EXISTS store_members (
   tenant_id     VARCHAR(32)  NOT NULL,
   store_id           VARCHAR(32)  NOT NULL COMMENT '数据范围过滤字段',
   user_id            VARCHAR(32)  NOT NULL COMMENT '关联 sys_user',
-  in_store_role      VARCHAR(16)  NOT NULL DEFAULT 'CLERK' COMMENT 'MANAGER / CLERK',
-  on_duty            TINYINT      NOT NULL DEFAULT 0 COMMENT '是否在岗',
+  in_store_role      VARCHAR(16)  NOT NULL DEFAULT 'CLERK' COMMENT 'MANAGER / CLERK，与 sys_user_role 同事务同步',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   UNIQUE KEY uk_store_members (tenant_id, store_id, user_id),
   KEY idx_store_members_user (tenant_id, user_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='门店成员（员工与门店绑定）';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='门店成员（员工与门店绑定；在岗状态由 shifts 中 OPEN 班次的 cashier_id 推导，不存本表）';
 
 CREATE TABLE IF NOT EXISTS terminals (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
   store_id           VARCHAR(32)  NOT NULL,
-  type               VARCHAR(16)  NOT NULL COMMENT 'POS / QRCODE / TABLET',
+  name               VARCHAR(64)  NOT NULL COMMENT '设备名称，如 POS 一体机 #1',
+  type               VARCHAR(16)  NOT NULL COMMENT 'POS / QRCODE / TABLET / PRINTER',
   code               VARCHAR(64)  NOT NULL COMMENT '设备编号',
   status             VARCHAR(16)  NOT NULL DEFAULT 'ONLINE' COMMENT 'ONLINE / OFFLINE / DISABLED',
   last_heartbeat_at  DATETIME(3)  DEFAULT NULL COMMENT '最近活跃时间',
@@ -313,6 +327,8 @@ CREATE TABLE IF NOT EXISTS compliance_documents (
 CREATE TABLE IF NOT EXISTS login_logs (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
+  user_id            VARCHAR(32)  DEFAULT NULL COMMENT '命中账号（账号不存在时为空）',
+  store_id           VARCHAR(32)  DEFAULT NULL COMMENT '登录账号所属门店（门店端）',
   username           VARCHAR(64)  NOT NULL,
   login_method       VARCHAR(16)  NOT NULL DEFAULT 'PASSWORD' COMMENT 'PASSWORD / CODE / FACE',
   login_at           DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -321,7 +337,8 @@ CREATE TABLE IF NOT EXISTS login_logs (
   user_agent         VARCHAR(255) DEFAULT NULL,
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  KEY idx_login_logs (tenant_id, login_at)
+  KEY idx_login_logs (tenant_id, login_at),
+  KEY idx_login_logs_store (tenant_id, store_id, login_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='登录日志';
 
 -- ---- 5.2 商品与会员 ----
@@ -332,13 +349,16 @@ CREATE TABLE IF NOT EXISTS products (
   name               VARCHAR(64)  NOT NULL,
   category           VARCHAR(32)  DEFAULT NULL,
   price              BIGINT       NOT NULL COMMENT '售价，单位分',
+  color              VARCHAR(16)  DEFAULT NULL COMMENT '收银台色块，如 #cfe0c3',
+  sort_no            INT          NOT NULL DEFAULT 0 COMMENT '收银台排序',
   spec               VARCHAR(128) DEFAULT NULL COMMENT '规格',
   image_url          VARCHAR(255) DEFAULT NULL,
   status             VARCHAR(16)  NOT NULL DEFAULT 'ON' COMMENT 'ON / OFF 上下架',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
+  UNIQUE KEY uk_products_name (tenant_id, name),
   KEY idx_products_category (tenant_id, category)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品（适用门店见 product_stores）';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品（适用门店见 product_stores；名称租户内唯一）';
 
 CREATE TABLE IF NOT EXISTS product_stores (
   id            VARCHAR(32)  NOT NULL,
@@ -363,7 +383,7 @@ CREATE TABLE IF NOT EXISTS store_product_soldout (
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   UNIQUE KEY uk_soldout (tenant_id, store_id, product_id, stat_date)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='今日售罄';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='按商品今日售罄（预留：当前门店级口径见 stores.sold_out_date）';
 
 CREATE TABLE IF NOT EXISTS member_levels (
   id            VARCHAR(32)  NOT NULL,
@@ -476,7 +496,8 @@ CREATE TABLE IF NOT EXISTS orders (
   PRIMARY KEY (id),
   UNIQUE KEY uk_orders_no (tenant_id, order_no),
   KEY idx_orders_store_time (tenant_id, store_id, created_at),
-  KEY idx_orders_shift (tenant_id, shift_id)
+  KEY idx_orders_shift (tenant_id, shift_id),
+  KEY idx_orders_member (tenant_id, member_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='交易订单（合并 store_order 与 transaction_ledger）';
 
 CREATE TABLE IF NOT EXISTS order_items (
@@ -883,14 +904,19 @@ CREATE TABLE IF NOT EXISTS shifts (
   cashier_id         VARCHAR(32)  NOT NULL COMMENT '当班收银员',
   start_at           DATETIME(3)  NOT NULL,
   end_at             DATETIME(3)  DEFAULT NULL,
-  order_count        INT          NOT NULL DEFAULT 0,
-  total_amount       BIGINT       NOT NULL DEFAULT 0 COMMENT '当班汇总，单位分',
-  status             VARCHAR(16)  NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN / CLOSED',
-  closed_by          VARCHAR(32)  DEFAULT NULL COMMENT '确认交班的店长',
+  order_count        INT          NOT NULL DEFAULT 0 COMMENT '当班订单数（交班时快照）',
+  received_amount    BIGINT       NOT NULL DEFAULT 0 COMMENT '当班实收：SUCCESS 订单金额合计（交班时快照），分',
+  refund_amount      BIGINT       NOT NULL DEFAULT 0 COMMENT '当班退款：REFUNDED 订单金额合计（交班时快照），分',
+  counted_amount     BIGINT       DEFAULT NULL COMMENT '实点金额（交班时填写），分',
+  difference_amount  BIGINT       DEFAULT NULL COMMENT '差异 = 实点金额 -（实收 - 退款），分',
+  status             VARCHAR(16)  NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN 当班中 / CLOSED 已交班',
+  confirmed_by       VARCHAR(32)  DEFAULT NULL COMMENT '确认交班人（当班收银员本人）',
+  confirmed_at       DATETIME(3)  DEFAULT NULL COMMENT '交班确认时间',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  KEY idx_shifts_store_time (tenant_id, store_id, start_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='班次与日结（交接班模块落库点）';
+  KEY idx_shifts_store_time (tenant_id, store_id, start_at),
+  KEY idx_shifts_store_status (tenant_id, store_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='班次与交班记录（每店同时最多一个 OPEN 班次，由业务事务保证）';
 
 CREATE TABLE IF NOT EXISTS report_daily_summaries (
   id            VARCHAR(32)  NOT NULL,
@@ -905,186 +931,15 @@ CREATE TABLE IF NOT EXISTS report_daily_summaries (
   UNIQUE KEY uk_report_daily_summaries (tenant_id, store_id, stat_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='经营日报汇总（预聚合缓存，实时汇总为准，允许重算）';
 
--- ============================================================
--- 7. 初始化数据（INSERT IGNORE 保证脚本可重复执行，MySQL 8.0 无弃用警告）
--- ============================================================
-
-INSERT IGNORE INTO sys_tenant (id, name) VALUES ('T001', '青禾茶饮集团');
-
-INSERT IGNORE INTO sys_role (id, tenant_id, name, portal, is_builtin, description) VALUES
-  ('SUPER_ADMIN',             'SYSTEM', '超级管理员',     'ADMIN', 1, '员工账号、角色权限、系统设置及全部业务模块'),
-  ('FINANCE_DIRECTOR',        'SYSTEM', '财务总监',       'ADMIN', 1, '清结算、对账、退款、转账审批、报表；默认审批组L2'),
-  ('CFO',                     'SYSTEM', '首席财务官',     'ADMIN', 1, '转账终审；默认审批组L3'),
-  ('FINANCE_SPECIALIST',      'SYSTEM', '财务专员',       'ADMIN', 1, '发起转账单和退款、对账、导出对账单'),
-  ('DEPT_SUPERVISOR',         'SYSTEM', '主管',           'ADMIN', 1, '复核；默认审批组L1'),
-  ('APPROVER',                'SYSTEM', '审批人',         'ADMIN', 1, '审批流转到本级的转账单，按审批组级别判定'),
-  ('OPERATIONS_MANAGER',      'SYSTEM', '运营经理',       'ADMIN', 1, '交易查询、门店与终端、渠道查看、商品、会员等级折扣'),
-  ('RISK_SPECIALIST',         'SYSTEM', '风控专员',       'ADMIN', 1, '风控规则、预警确认、黑白名单；交易数据只读'),
-  ('PLATFORM_MERCHANT_ADMIN', 'SYSTEM', '平台商户管理员', 'ADMIN', 1, '子商户、分账规则、结算'),
-  ('VIEWER',                  'SYSTEM', '查看者',         'ADMIN', 0, '可自定义，指定模块只读；导出需单独授权'),
-  ('STORE_MANAGER',           'SYSTEM', '门店店长',       'STORE', 1, '收银、限额退款、本店流水、会员充值、交班日结、本店店员、设备、今日售罄'),
-  ('STORE_CLERK',             'SYSTEM', '门店店员',       'STORE', 1, '收银、当日流水、会员查询与新建充值、查看当班汇总');
-
-INSERT IGNORE INTO sys_permission (id, module, name, is_fund, is_sensitive, description) VALUES
-  ('org:user:create',              '组织与系统', '创建员工账号',       0, 1, '仅超级管理员'),
-  ('org:user:disable',             '组织与系统', '停用员工账号',       0, 1, ''),
-  ('org:role:grant',               '组织与系统', '授予角色',           0, 1, '兼任两端授权入口'),
-  ('org:system:config',            '组织与系统', '系统设置',           0, 1, ''),
-  ('staff:account:create',         '本店店员',   '开门店店员账号',     0, 1, '仅店长，限本店'),
-  ('staff:account:disable',        '本店店员',   '停用离职店员',       0, 1, ''),
-  ('staff:duty:assign',            '本店店员',   '设为当班收银员',     0, 0, ''),
-  ('transfer:initiate',            '转账',       '发起转账单',         1, 0, ''),
-  ('transfer:approve',             '转账',       '审批转账单',         1, 0, ''),
-  ('refund:initiate',              '退款',       '发起退款',           1, 0, '财务总监/财务专员/店长'),
-  ('refund:approve',               '退款',       '复核超额退款',       1, 0, '单笔超过500元时必走'),
-  ('approval:step:operate',        '审批',       '操作当前审批级',     0, 0, '状态机二次判定'),
-  ('settle:run',                   '清结算',     '结算与代发',         1, 0, '补齐初版遗漏的资金动作'),
-  ('settle:reconcile',             '清结算',     '对账',               0, 0, ''),
-  ('settle:report',                '清结算',     '结算报表',           0, 0, ''),
-  ('split:rule:edit',              '分账',       '修改分账规则',       1, 0, ''),
-  ('split:rule:view',              '分账',       '查看分账规则',       0, 0, ''),
-  ('member:info:create',           '会员',       '新建会员',           0, 0, ''),
-  ('member:info:delete',           '会员',       '删除会员',           0, 0, '店长无此权限'),
-  ('member:level:discount:edit',   '会员',       '改等级与折扣',       0, 0, '运营经理有，店长无'),
-  ('member:balance:recharge',      '会员',       '储值充值',           1, 0, '单笔上限1000元'),
-  ('product:info:edit',            '商品',       '编辑商品',           0, 0, ''),
-  ('product:info:publish',         '商品',       '商品上下架',         0, 0, '店长无此权限'),
-  ('product:soldout:toggle',       '商品',       '本店今日售罄',       0, 0, '仅店长，限本店'),
-  ('channel:view',                 '渠道',       '查看渠道配置',       0, 0, ''),
-  ('channel:fee:edit',             '渠道',       '修改费率与通道参数', 1, 0, '涉及资金参数，独立授权'),
-  ('risk:rule:edit',               '风控',       '风控规则',           0, 0, ''),
-  ('risk:alert:ack',               '风控',       '预警确认',           0, 0, '只标记告警，不动资金'),
-  ('risk:account:freeze',          '风控',       '冻结与拦截',         1, 0, '需单独授权并强制审计'),
-  ('cashier:order:create',         '收银',       '点单开单',           0, 0, ''),
-  ('flow:view',                    '本店流水',   '查看流水',           0, 0, ''),
-  ('flow:detail:view',             '本店流水',   '查看订单详情',       0, 0, ''),
-  ('shift:summary:view',           '交接班',     '查看当班汇总',       0, 0, ''),
-  ('shift:close:confirm',          '交接班',     '确认交班',           0, 0, '仅店长'),
-  ('device:view',                  '终端设备',   '查看设备',           0, 0, '只读'),
-  ('report:view',                  '报表',       '查看报表',           0, 0, ''),
-  ('report:export',                '报表',       '导出',               0, 0, '独立授权，受数据范围约束'),
-  ('audit:log:view',               '审计',       '查看审计日志',       0, 0, ''),
-  ('store:info:list',               '后台门店',   '查看门店档案',       0, 0, '数据范围收敛'),
-  ('store:info:edit',               '后台门店',   '新建/编辑门店',     0, 1, ''),
-  ('store:current:view',            '门店',       '查看当前门店',       0, 0, '门店终端'),
-  ('product:info:view',             '商品',       '查看商品',           0, 0, ''),
-  ('member:info:view',              '会员',       '查看会员',           0, 0, ''),
-  ('member:record:view',            '会员',       '查看储值消费记录',   0, 0, ''),
-  ('staff:account:list',            '本店店员',   '查看本店店员',       0, 0, ''),
-  ('staff:account:update',          '本店店员',   '编辑本店店员',       0, 1, ''),
-  ('device:info:update',            '终端设备',   '变更设备状态',       0, 1, '店长无此权限'),
-  ('risk:event:view',               '风控',       '查看风控事件',       0, 0, ''),
-  ('system:dict:view',              '组织与系统', '查看数据字典',       0, 0, ''),
-  ('flow:definition:view',          '业务流程',   '查看流程定义',       0, 0, ''),
-  ('flow:definition:edit',          '业务流程',   '编辑流程定义',       0, 1, ''),
-  ('open:app:view',                 '开放平台',   '查看应用',           0, 0, ''),
-  ('open:app:create',               '开放平台',   '创建应用',           0, 1, ''),
-  ('open:key:rotate',               '开放平台',   '轮换密钥',           0, 1, '强制审计'),
-  ('org:user:list',                 '组织与系统', '查看员工账号',       0, 0, '仅超级管理员'),
-  ('org:user:update',               '组织与系统', '编辑员工账号',       0, 1, 'perm_version 自增'),
-  ('org:approval:manage',           '组织与系统', '配置审批组',         0, 1, 'R2 依据'),
-  ('transaction:order:view',        '交易',       '查看交易流水',       0, 0, ''),
-  ('transaction:order:detail',      '交易',       '查看交易详情',       0, 0, ''),
-  ('transfer:view',                 '转账',       '查看转账单',         0, 0, ''),
-  ('org:store:member:view', '组织与系统', '查看门店成员', 0, 0, ''),
-  ('org:store:member:edit', '组织与系统', '编辑门店成员', 0, 1, ''),
-  ('system:invoice:view', '组织与系统', '查看开票设置', 0, 0, ''),
-  ('system:invoice:edit', '组织与系统', '编辑开票设置', 0, 1, ''),
-  ('system:notification:view', '组织与系统', '查看通知模板', 0, 0, ''),
-  ('system:notification:edit', '组织与系统', '编辑通知模板', 0, 1, ''),
-  ('system:compliance:view', '组织与系统', '查看合规资料', 0, 0, ''),
-  ('system:compliance:edit', '组织与系统', '上传合规资料', 0, 1, ''),
-  ('system:login:log:view', '组织与系统', '查看登录日志', 0, 0, ''),
-  ('product:store:view', '商品', '查看商品适用门店', 0, 0, ''),
-  ('product:store:edit', '商品', '编辑商品适用门店', 0, 1, ''),
-  ('product:soldout:view', '商品', '查看今日售罄', 0, 0, ''),
-  ('member:level:view', '会员', '查看会员等级', 0, 0, ''),
-  ('channel:route:view', '渠道', '查看路由策略', 0, 0, ''),
-  ('channel:route:edit', '渠道', '编辑路由策略', 0, 1, ''),
-  ('channel:log:view', '渠道', '查看渠道日志', 0, 0, ''),
-  ('refund:view', '退款', '查看退款单', 0, 0, ''),
-  ('order:event:view', '交易', '查看订单事件', 0, 0, ''),
-  ('account:view', '分账', '查看账户', 0, 0, ''),
-  ('account:edit', '分账', '编辑账户', 1, 1, '资金类，强制审计'),
-  ('account:ledger:view', '分账', '查看账户流水', 0, 0, ''),
-  ('split:record:view', '分账', '查看分账记录', 0, 0, ''),
-  ('sub:merchant:view', '分账', '查看子商户', 0, 0, ''),
-  ('sub:merchant:edit', '分账', '编辑子商户', 0, 1, ''),
-  ('settle:rule:view', '清结算', '查看结算规则', 0, 0, ''),
-  ('settle:rule:edit', '清结算', '编辑结算规则', 0, 1, ''),
-  ('settle:batch:view', '清结算', '查看结算批次', 0, 0, ''),
-  ('settle:batch:run', '清结算', '生成结算批次', 1, 0, '资金类'),
-  ('settle:item:view', '清结算', '查看结算明细', 0, 0, ''),
-  ('reconcile:batch:view', '清结算', '查看对账批次', 0, 0, ''),
-  ('reconcile:batch:create', '清结算', '发起对账', 0, 0, ''),
-  ('reconcile:diff:view', '清结算', '查看对账差异', 0, 0, ''),
-  ('reconcile:diff:handle', '清结算', '处理对账差异', 0, 1, ''),
-  ('transfer:approval:view', '转账', '查看审批记录', 0, 0, ''),
-  ('risk:list:view', '风控', '查看黑白名单', 0, 0, ''),
-  ('risk:list:edit', '风控', '编辑黑白名单', 0, 1, ''),
-  ('open:key:create', '开放平台', '创建密钥', 0, 1, ''),
-  ('open:webhook:view', '开放平台', '查看回调地址', 0, 0, ''),
-  ('open:webhook:edit', '开放平台', '编辑回调地址', 0, 1, ''),
-  ('open:call:log:view', '开放平台', '查看调用日志', 0, 0, '');
-
--- 资金类与授权类权限点批量授予超级管理员（示例，实际由初始化脚本全量授予）
-INSERT IGNORE INTO sys_role_permission (role_id, permission_id)
-SELECT 'SUPER_ADMIN', id FROM sys_permission;
-
--- 门店店员：最小权限集
-INSERT IGNORE INTO sys_role_permission (role_id, permission_id) VALUES
-  ('STORE_CLERK', 'cashier:order:create'),
-  ('STORE_CLERK', 'flow:view'),
-  ('STORE_CLERK', 'flow:detail:view'),
-  ('STORE_CLERK', 'member:info:create'),
-  ('STORE_CLERK', 'member:balance:recharge'),
-  ('STORE_CLERK', 'shift:summary:view'),
-  ('STORE_CLERK', 'device:view'),
-  ('STORE_CLERK', 'member:info:view'),
-  ('STORE_CLERK', 'member:record:view'),
-  ('STORE_CLERK', 'product:info:view'),
-  ('STORE_CLERK', 'store:current:view');
-
--- 门店店长：店员权限 + 店长专属
-INSERT IGNORE INTO sys_role_permission (role_id, permission_id)
-SELECT 'STORE_MANAGER', permission_id FROM sys_role_permission WHERE role_id='STORE_CLERK';
-INSERT IGNORE INTO sys_role_permission (role_id, permission_id) VALUES
-  ('STORE_MANAGER', 'refund:initiate'),
-  ('STORE_MANAGER', 'product:soldout:toggle'),
-  ('STORE_MANAGER', 'shift:close:confirm'),
-  ('STORE_MANAGER', 'staff:account:create'),
-  ('STORE_MANAGER', 'staff:account:disable'),
-  ('STORE_MANAGER', 'staff:duty:assign'),
-  ('STORE_MANAGER', 'staff:account:list'),
-  ('STORE_MANAGER', 'staff:account:update');
--- 注意：R7 店长退款限 ¥500，由业务规则层按金额判定，不靠权限点表达
--- 注意：按规则文字「不能删除会员」「不能改会员折扣」「不能上下架商品」，
---       店长不授予 member:info:delete / member:level:discount:edit / product:info:publish。
-
--- 职责分离互斥约束
-INSERT IGNORE INTO sys_sod_constraint (id, permission_a, permission_b, scope_note) VALUES
-  ('SOD01', 'transfer:initiate', 'transfer:approve', '同一单据发起与审批互斥，按实例判定'),
-  ('SOD02', 'refund:initiate',   'refund:approve',   '同一单据发起与复核互斥'),
-  ('SOD03', 'risk:rule:edit',    'settle:run',       '风控不能动钱'),
-  ('SOD04', 'risk:alert:ack',    'settle:run',       '预警确认与资金动作隔离'),
-  ('SOD05', 'org:user:create',   'settle:run',       '管钱的角色改不了员工权限'),
-  ('SOD06', 'org:role:grant',    'settle:run',       '管钱的角色改不了角色授权');
-
--- 审批组：L1 主管复核 / L2 财务总监 / L3 CFO 终审，amount_min 单位分
-INSERT IGNORE INTO sys_approval_group (id, tenant_id, level, name, amount_min) VALUES
-  ('AG_L1', 'T001', 1, '主管复核',   0),
-  ('AG_L2', 'T001', 2, '财务总监',   10000000),
-  ('AG_L3', 'T001', 3, 'CFO 终审',  50000000);
-
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- ============================================================
 -- 落地备注
 -- ============================================================
 -- 1. 所有业务表必须带 tenant_id；MyBatis-Plus TenantLineInnerInterceptor 统一注入。
---    已在本机 MySQL 8.0.37 实跑验证：业务表全部带 tenant_id；仅 sys_permission / sys_sod_constraint /
---    sys_role_permission / sys_approval_group_member 为系统级或关联表，无需 tenant_id，
---    需加入租户拦截器忽略列表；audit_log 与 sys_* 内置表按需加入忽略列表。
+--    仅 sys_permission / sys_sod_constraint / sys_role_permission / sys_approval_group_member
+--    为系统级或关联表，无需 tenant_id，需加入租户拦截器忽略列表；
+--    audit_log 与 sys_* 内置表按需加入忽略列表。
 -- 2. 数据范围条件由 DataPermissionInterceptor 依据 sys_user_role.scope_type/scope_ids 追加，
 --    STORE 范围时直接取 sys_user.store_id。
 -- 3. 审批级 max_level 由金额查 sys_approval_group.amount_min 得出；
@@ -1092,9 +947,20 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- 4. 额度规则：店长单笔退款 ≤ 50000 分直退，超过走 refund:approve；
 --    会员充值单笔 ≤ 100000 分；误充走原单冲正，不直接改余额。
 -- 5. 授权接口须先查 sys_sod_constraint，命中互斥则拒绝并记审计（deny_code=20005）。
--- 7. 契约 openapi.yaml v1.2.0 使用的权限点均已在 sys_permission seed 中；
---    另有规则层权限点保留（如 refund:approve、risk:alert:ack）。
--- 8. v1.2 口径：业务表统一复数；rule_snapshot 为只读历史快照，不随规则变更；
---    report_daily_summaries 为预聚合缓存，实时汇总为准，允许重算覆盖；
---    demo_bookings 暂不建（与「预约演示已作废」决策冲突，见核对报告 4.4）。
--- 9. JWT 只带 user_id / tenant_id / portal / perm_version，权限点由服务端按版本加载。
+-- 6. 交班规则（v1.3）：仅当班收银员本人可确认交班（shifts.cashier_id = 当前用户且 OPEN）；
+--    店员/店长都可被设为当班收银员；非当班时的店长只读交班记录（即使持有权限点，
+--    业务层按 cashier_id 判定也确认不了别人的班次）。
+--    交班后该班次置 CLOSED，写快照；当班清空，待店长在「本店店员」重新指定当班收银员开新班次（插入新的 OPEN 行）。
+-- 7. 本店流水（v1.3）：flow:view / flow:detail:view 仅 STORE_MANAGER，STORE_CLERK 无。
+-- 8. 设备（v1.3）：店长持 device:info:update，可登记本店设备、切换 ONLINE/OFFLINE；店员只读 device:view。
+-- 9. 今日售罄（v1.3）：全店口径——UPDATE stores SET sold_out_date = CURDATE() / NULL；
+--    store_product_soldout 预留按商品口径，当前不写入。
+-- 10. 账号（v1.3）：STORE 端 sys_user.username = 手机号；store_members.in_store_role 与
+--     sys_user_role.role_id 同事务同步维护；在岗 = 该店存在 status='OPEN' 且 cashier_id=user_id 的班次。
+-- 11. 会员（v1.3）：members 按 (tenant_id, phone) 唯一；level_id 关联 member_levels；
+--     member_wallet_transactions.idempotency_key 必填（如 RECHARGE:订单号、CONSUME:order_id、REFUND:退款单ID）。
+-- 12. 订单与退款（v1.3）：orders.status 用 PENDING/SUCCESS/REFUNDED/CLOSED；
+--     全额退款时 refunds 插入/更新为 DONE，同时 orders.status=REFUNDED（原单仍保留 paid_amount 供对账）。
+-- 13. 注意：按门店终端实际页面规则，STORE_MANAGER 额外持有 member:info:delete /
+--     member:level:discount:edit（可删除会员、修改等级折扣）；商品上下架 product:info:publish 仍仅后台。
+-- 14. JWT 只带 user_id / tenant_id / portal / perm_version，权限点由服务端按版本加载。

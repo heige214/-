@@ -1,5 +1,6 @@
 package com.qinghe.paycloud.web;
 
+import com.qinghe.paycloud.auth.RequirePermission;
 import com.qinghe.paycloud.common.Result;
 import com.qinghe.paycloud.dto.StoreDtos.DeviceCreateReq;
 import com.qinghe.paycloud.dto.StoreDtos.DeviceVo;
@@ -26,16 +27,19 @@ public class DeviceController {
     }
 
     @GetMapping
+    @RequirePermission("device:view")
     public Result<List<DeviceVo>> list() {
         return Result.ok(deviceService.list());
     }
 
     @PostMapping
+    @RequirePermission("device:info:update")
     public Result<DeviceVo> create(@Valid @RequestBody DeviceCreateReq req) {
         return Result.ok(deviceService.create(req));
     }
 
     @PatchMapping("/{id}/online")
+    @RequirePermission("device:info:update")
     public Result<DeviceVo> toggleOnline(@PathVariable String id) {
         return Result.ok(deviceService.toggleOnline(id));
     }

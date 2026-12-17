@@ -3,7 +3,7 @@
     <div class="sv-head">
       <div>
         <h2 class="sv-title">交接班与交班记录</h2>
-        <p class="sv-sub">汇总当班实收、退款与差异，由当班收银员本人确认交班并归档，店长与店员均可查看交班记录</p>
+        <p class="sv-sub">汇总当班实收、退款与差异，由当班收银员本人确认交班并归档；店长查看全店，店员仅查看本人收银记录与当班汇总</p>
       </div>
       <div class="sv-actions">
         <button
@@ -53,7 +53,7 @@
     </div>
 
     <div class="paper-card sv-panel">
-      <div class="sv-panel-title">当班订单明细 <small>共 {{ terminal.shiftOrders.length }} 笔</small></div>
+      <div class="sv-panel-title">{{ terminal.isManager ? "当班订单明细" : "我的当班收银记录" }} <small>共 {{ terminal.shiftOrders.length }} 笔</small></div>
       <div class="sv-table-wrap">
         <table class="sv-table">
           <thead><tr><th>订单号</th><th>时间</th><th>支付方式</th><th>实收</th><th>状态</th><th>收银员</th></tr></thead>
@@ -75,7 +75,7 @@
     </div>
 
     <div class="paper-card sv-panel">
-      <div class="sv-panel-title">日结明细 <small>按天汇总各收款方式的金额与笔数</small></div>
+      <div class="sv-panel-title">{{ terminal.isManager ? "日结明细" : "我的收银汇总" }} <small>{{ terminal.isManager ? "全店按天汇总各收款方式的金额与笔数" : "仅自己收银的订单，按天汇总" }}</small></div>
       <div class="sv-table-wrap">
         <table class="sv-table">
           <thead>
@@ -104,7 +104,7 @@
     </div>
 
     <div class="paper-card sv-panel">
-      <div class="sv-panel-title">交班记录 <small>最近 {{ terminal.shifts.length }} 次交班</small></div>
+      <div class="sv-panel-title">{{ terminal.isManager ? "交班记录" : "我的交班记录" }} <small>{{ terminal.isManager ? "最近" : "本人最近" }} {{ terminal.shifts.length }} 次交班</small></div>
       <div class="sv-table-wrap">
         <table class="sv-table">
           <thead>

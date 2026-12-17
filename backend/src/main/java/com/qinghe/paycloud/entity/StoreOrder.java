@@ -1,32 +1,42 @@
 package com.qinghe.paycloud.entity;
-
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
-
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Data
-@TableName("store_order")
+@TableName("orders")
 public class StoreOrder {
-
     @TableId(type = IdType.INPUT)
     private String id;
+    @TableField("tenant_id")
+    private String tenantId;
+    @TableField("store_id")
     private String storeId;
+    @TableField("order_no")
     private String orderNo;
+    @TableField("shift_id")
     private String shiftId;
+    @TableField("member_id")
     private String memberId;
+    @TableField("original_amount")
     private Long subtotal;
+    @TableField("discount_amount")
     private Long discount;
+    @TableField("paid_amount")
     private Long amount;
-    /** scan 扫码 / card 银行卡 / balance 会员储值 */
+    @TableField("pay_method")
     private String payMethod;
-    /** paid 已支付 / refunded 已退款 */
     private String status;
-    private String cashierId;
+    @TableField(exist = false)
     private LocalDateTime refundAt;
+    @TableField(exist = false)
     private String refundBy;
+    @TableField(exist = false)
     private String refundReason;
-    private LocalDateTime createdAt;
+    @TableField("created_at")
+    private java.time.LocalDateTime createdAt;
+    @TableField("cashier_id")
+    private String cashierId;
 }

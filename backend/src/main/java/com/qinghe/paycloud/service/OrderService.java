@@ -13,6 +13,7 @@ import com.qinghe.paycloud.entity.Member;
 import com.qinghe.paycloud.entity.MemberLog;
 import com.qinghe.paycloud.entity.OrderItem;
 import com.qinghe.paycloud.entity.Product;
+import com.qinghe.paycloud.entity.ProductStore;
 import com.qinghe.paycloud.entity.Shift;
 import com.qinghe.paycloud.entity.Store;
 import com.qinghe.paycloud.entity.StoreOrder;
@@ -21,6 +22,7 @@ import com.qinghe.paycloud.mapper.MemberLogMapper;
 import com.qinghe.paycloud.mapper.MemberMapper;
 import com.qinghe.paycloud.mapper.OrderItemMapper;
 import com.qinghe.paycloud.mapper.ProductMapper;
+import com.qinghe.paycloud.mapper.ProductStoreMapper;
 import com.qinghe.paycloud.mapper.ShiftMapper;
 import com.qinghe.paycloud.mapper.StoreMapper;
 import com.qinghe.paycloud.mapper.StoreOrderMapper;
@@ -39,6 +41,7 @@ public class OrderService {
     private final StoreOrderMapper orderMapper;
     private final OrderItemMapper orderItemMapper;
     private final ProductMapper productMapper;
+    private final ProductStoreMapper productStoreMapper;
     private final MemberMapper memberMapper;
     private final MemberLogMapper memberLogMapper;
     private final StoreMapper storeMapper;
@@ -47,12 +50,12 @@ public class OrderService {
     private final AuditService auditService;
 
     public OrderService(StoreOrderMapper orderMapper, OrderItemMapper orderItemMapper,
-                        ProductMapper productMapper, MemberMapper memberMapper,
+                        ProductMapper productMapper, ProductStoreMapper productStoreMapper, MemberMapper memberMapper,
                         MemberLogMapper memberLogMapper, StoreMapper storeMapper,
                         ShiftMapper shiftMapper, OrderAssembler assembler, AuditService auditService) {
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
-        this.productMapper = productMapper;
+        this.productMapper = productMapper; this.productStoreMapper = productStoreMapper;
         this.memberMapper = memberMapper;
         this.memberLogMapper = memberLogMapper;
         this.storeMapper = storeMapper;
@@ -80,13 +83,14 @@ public class OrderService {
             throw new BizException(10001, "请先选择商品");
         }
         String method = req.method() == null ? "" : req.method().trim();
+        String dbMethod = switch (method) { case "scan" -> "SCAN"; case "card" -> "CARD"; case "balance" -> "BALANCE"; default -> method; };
         if (!List.of("scan", "card", "balance").contains(method)) {
             throw new BizException(10001, "支付方式不正确");
         }
 
         Shift activeShift = shiftMapper.selectOne(new LambdaQueryWrapper<Shift>()
                 .eq(Shift::getStoreId, staff.getStoreId())
-                .eq(Shift::getStatus, "active")
+                .eq(Shift::getStatus, "OPEN")
                 .orderByDesc(Shift::getStartedAt)
                 .last("limit 1"));
         if (activeShift == null) {
@@ -120,8 +124,11 @@ public class OrderService {
                 throw new BizException(10001, "商品数量必须大于 0");
             }
             Product product = productMapper.selectById(itemReq.productId());
-            if (product == null || !staff.getStoreId().equals(product.getStoreId())
-                    || product.getStatus() == null || product.getStatus() != 1) {
+            Long linked = productStoreMapper.selectCount(new LambdaQueryWrapper<ProductStore>()
+                    .eq(ProductStore::getProductId, itemReq.productId())
+                    .eq(ProductStore::getStoreId, staff.getStoreId()));
+            if (product == null || linked == null || linked == 0
+                    || !"ON".equals(product.getStatus())) {
                 throw new BizException(30013, "商品不存在或已下架");
             }
             products.add(product);
@@ -159,8 +166,8 @@ public class OrderService {
         order.setSubtotal(subtotal);
         order.setDiscount(discount);
         order.setAmount(amount);
-        order.setPayMethod(method);
-        order.setStatus("paid");
+        order.setPayMethod(dbMethod);
+        order.setStatus("SUCCESS");
         order.setCashierId(staff.getId());
         order.setCreatedAt(now);
         orderMapper.insert(order);
@@ -175,6 +182,8 @@ public class OrderService {
             item.setProductName(p.getName());
             item.setPrice(p.getPrice());
             item.setQty(qty);
+            item.setAmount(p.getPrice() * qty);
+            if (item.getTenantId() == null) item.setTenantId(staff.getTenantId());
             orderItemMapper.insert(item);
         }
 
@@ -186,12 +195,14 @@ public class OrderService {
             log.setId(TimeUtil.newId("ml"));
             log.setStoreId(staff.getStoreId());
             log.setMemberId(member.getId());
-            log.setType("consume");
+            log.setType("CONSUME");
             log.setAmount(amount);
             log.setBalanceAfter(balanceAfter);
             log.setOrderId(orderId);
             log.setNote("消费 · " + orderNo);
             log.setCreatedBy(staff.getId());
+            log.setOperatorId(staff.getId());
+            log.setIdempotencyKey(TimeUtil.newId("idem"));
             log.setCreatedAt(now);
             memberLogMapper.insert(log);
         }
@@ -208,18 +219,18 @@ public class OrderService {
         if (order == null || !staff.getStoreId().equals(order.getStoreId())) {
             throw new BizException(30018, "订单不存在");
         }
-        if (!"paid".equals(order.getStatus())) {
+        if (!"SUCCESS".equals(order.getStatus())) {
             throw new BizException(30017, "该订单已退款");
         }
         LocalDateTime now = LocalDateTime.now();
         String reason = req != null && req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : "店长退款";
-        order.setStatus("refunded");
+        order.setStatus("REFUNDED");
         order.setRefundAt(now);
         order.setRefundBy(staff.getId());
         order.setRefundReason(reason);
         orderMapper.updateById(order);
 
-        if ("balance".equals(order.getPayMethod()) && order.getMemberId() != null) {
+        if ("BALANCE".equals(order.getPayMethod()) && order.getMemberId() != null) {
             Member member = memberMapper.selectById(order.getMemberId());
             if (member != null) {
                 long balanceAfter = member.getBalance() + order.getAmount();
@@ -229,12 +240,14 @@ public class OrderService {
                 log.setId(TimeUtil.newId("ml"));
                 log.setStoreId(staff.getStoreId());
                 log.setMemberId(member.getId());
-                log.setType("refund");
+                log.setType("REFUND_REVERSE");
                 log.setAmount(order.getAmount());
                 log.setBalanceAfter(balanceAfter);
                 log.setOrderId(order.getId());
                 log.setNote("退款 · " + order.getOrderNo());
                 log.setCreatedBy(staff.getId());
+                log.setOperatorId(staff.getId());
+                log.setIdempotencyKey(TimeUtil.newId("idem"));
                 log.setCreatedAt(now);
                 memberLogMapper.insert(log);
             }

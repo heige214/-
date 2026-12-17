@@ -1,28 +1,29 @@
 package com.qinghe.paycloud.entity;
-
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
-
 import java.time.LocalDateTime;
-
+import java.util.List;
 @Data
-@TableName("store_staff")
+@TableName("sys_user")
 public class StoreStaff {
-
-    @TableId(type = IdType.INPUT)
-    private String id;
-    private String storeId;
-    private String name;
+    @TableId(type = IdType.INPUT) private String id;
+    @TableField("tenant_id") private String tenantId;
+    @TableField("store_id") private String storeId;
+    @TableField("real_name") private String name;
     private String phone;
-    private String passwordHash;
-    /** manager 店长 / clerk 店员 */
-    private String role;
-    private String shiftName;
-    /** 1 启用 / 0 停用 */
+    private String username;
+    @TableField("password_hash") private String passwordHash;
+    @TableField(exist = false) private String role;
+    @TableField(exist = false) private String shiftName;
     private Integer status;
-    private LocalDateTime lastLoginAt;
-    private LocalDateTime pwdUpdatedAt;
-    private LocalDateTime createdAt;
+    @TableField("last_login_at") private LocalDateTime lastLoginAt;
+    @TableField(exist = false) private LocalDateTime pwdUpdatedAt;
+    @TableField("created_at") private LocalDateTime createdAt;
+    @TableField(exist = false) private String portal;
+    @TableField(exist = false) private Integer permVersion;
+    @TableField(exist = false) private List<String> roleCodes;
+    @TableField(exist = false) private List<String> permissions;
+    @TableField(exist = false) private String scopeType;
+    @TableField(exist = false) private List<String> scopeIds;
+    public boolean hasPermission(String p) { return permissions != null && permissions.contains(p); }
 }

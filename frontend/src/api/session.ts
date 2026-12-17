@@ -16,6 +16,12 @@ export interface Session {
   storeId?: string
   storeName?: string
   storeCode?: string
+  portal?: 'ADMIN' | 'STORE'
+  roles?: string[]
+  permissions?: string[]
+  permVersion?: number
+  scopeType?: string
+  scopeIds?: string[]
   loginAt: string
 }
 

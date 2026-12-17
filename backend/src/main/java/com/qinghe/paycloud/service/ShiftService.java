@@ -51,22 +51,24 @@ public class ShiftService {
     /** 当前班次 + 当班实时汇总 + 当班订单明细 */
     public CurrentShiftVo current() {
         StoreStaff staff = AuthContext.require();
+        boolean manager = isManager(staff);
         Shift active = findActiveShift(staff.getStoreId());
         if (active == null) {
             return new CurrentShiftVo(null, new ShiftSummaryVo(0, 0, 0), List.of());
         }
         StoreStaff cashier = staffMapper.selectById(active.getCashierId());
         String cashierName = cashier == null ? "未知" : cashier.getName();
-        List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
-                .eq(StoreOrder::getShiftId, active.getId())
-                .orderByDesc(StoreOrder::getCreatedAt)
-                .orderByDesc(StoreOrder::getId));
+        LambdaQueryWrapper<StoreOrder> oq = new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getShiftId, active.getId());
+        if (!manager) oq.eq(StoreOrder::getCashierId, staff.getId()); // 店员只看自己收银的订单
+        oq.orderByDesc(StoreOrder::getCreatedAt).orderByDesc(StoreOrder::getId);
+        List<StoreOrder> orders = orderMapper.selectList(oq);
         long received = 0;
         long refund = 0;
         for (StoreOrder o : orders) {
-            if ("paid".equals(o.getStatus())) {
+            if ("SUCCESS".equals(o.getStatus())) {
                 received += o.getAmount();
-            } else if ("refunded".equals(o.getStatus())) {
+            } else if ("REFUNDED".equals(o.getStatus())) {
                 refund += o.getAmount();
             }
         }
@@ -79,11 +81,12 @@ public class ShiftService {
     /** 交班记录（历史已关闭班次，按发班快照展示） */
     public List<ShiftRecordVo> history() {
         StoreStaff staff = AuthContext.require();
-        List<Shift> shifts = shiftMapper.selectList(new LambdaQueryWrapper<Shift>()
+        LambdaQueryWrapper<Shift> sq = new LambdaQueryWrapper<Shift>()
                 .eq(Shift::getStoreId, staff.getStoreId())
-                .eq(Shift::getStatus, "closed")
-                .orderByDesc(Shift::getConfirmedAt)
-                .orderByDesc(Shift::getStartedAt));
+                .eq(Shift::getStatus, "CLOSED");
+        if (!isManager(staff)) sq.eq(Shift::getCashierId, staff.getId()); // 店员只看自己当班的交班记录
+        sq.orderByDesc(Shift::getConfirmedAt).orderByDesc(Shift::getStartedAt);
+        List<Shift> shifts = shiftMapper.selectList(sq);
         if (shifts.isEmpty()) {
             return List.of();
         }
@@ -113,26 +116,28 @@ public class ShiftService {
     /** 日结明细：按天汇总各支付方式的已支付订单笔数/金额（退款单列） */
     public List<DailySummaryVo> dailySummary() {
         StoreStaff staff = AuthContext.require();
-        List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
-                .eq(StoreOrder::getStoreId, staff.getStoreId())
-                .orderByDesc(StoreOrder::getCreatedAt));
+        LambdaQueryWrapper<StoreOrder> dq = new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getStoreId, staff.getStoreId());
+        if (!isManager(staff)) dq.eq(StoreOrder::getCashierId, staff.getId()); // 店员日结只统计自己收银的订单
+        dq.orderByDesc(StoreOrder::getCreatedAt);
+        List<StoreOrder> orders = orderMapper.selectList(dq);
         Map<LocalDate, DayAcc> days = new TreeMap<>((a, b) -> b.compareTo(a));
         for (StoreOrder o : orders) {
             LocalDate date = o.getCreatedAt().toLocalDate();
             DayAcc acc = days.computeIfAbsent(date, k -> new DayAcc());
-            if ("paid".equals(o.getStatus())) {
+            if ("SUCCESS".equals(o.getStatus())) {
                 acc.totalCount++;
                 acc.totalAmount += o.getAmount();
                 switch (o.getPayMethod()) {
-                    case "scan" -> {
+                    case "SCAN" -> {
                         acc.scan.count++;
                         acc.scan.amount += o.getAmount();
                     }
-                    case "card" -> {
+                    case "CARD" -> {
                         acc.card.count++;
                         acc.card.amount += o.getAmount();
                     }
-                    case "balance" -> {
+                    case "BALANCE" -> {
                         acc.balance.count++;
                         acc.balance.amount += o.getAmount();
                     }
@@ -166,7 +171,7 @@ public class ShiftService {
         if (shift == null || !staff.getStoreId().equals(shift.getStoreId())) {
             throw new BizException(30020, "当前没有进行中的班次");
         }
-        if (!"active".equals(shift.getStatus())) {
+        if (!"OPEN".equals(shift.getStatus())) {
             throw new BizException(30020, "该班次已交班");
         }
         if (!staff.getId().equals(shift.getCashierId())) {
@@ -178,16 +183,16 @@ public class ShiftService {
         long received = 0;
         long refund = 0;
         for (StoreOrder o : orders) {
-            if ("paid".equals(o.getStatus())) {
+            if ("SUCCESS".equals(o.getStatus())) {
                 received += o.getAmount();
-            } else if ("refunded".equals(o.getStatus())) {
+            } else if ("REFUNDED".equals(o.getStatus())) {
                 refund += o.getAmount();
             }
         }
         long net = received - refund;
         long difference = counted - net;
         LocalDateTime now = LocalDateTime.now();
-        shift.setStatus("closed");
+        shift.setStatus("CLOSED");
         shift.setEndedAt(now);
         shift.setOrderCount(orders.size());
         shift.setReceivedAmount(received);
@@ -210,10 +215,15 @@ public class ShiftService {
         );
     }
 
+    /** 店长判定（角色表真源，与 RBAC 一致） */
+    private boolean isManager(StoreStaff staff) {
+        return staff.getRoleCodes() != null && staff.getRoleCodes().contains("STORE_MANAGER");
+    }
+
     public Shift findActiveShift(String storeId) {
         return shiftMapper.selectOne(new LambdaQueryWrapper<Shift>()
                 .eq(Shift::getStoreId, storeId)
-                .eq(Shift::getStatus, "active")
+                .eq(Shift::getStatus, "OPEN")
                 .orderByDesc(Shift::getStartedAt)
                 .last("limit 1"));
     }

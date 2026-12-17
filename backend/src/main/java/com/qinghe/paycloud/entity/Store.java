@@ -1,23 +1,29 @@
 package com.qinghe.paycloud.entity;
-
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
-
-import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
+import java.util.List;
 
 @Data
-@TableName("store")
+@TableName("stores")
 public class Store {
-
     @TableId(type = IdType.INPUT)
     private String id;
+    @TableField("tenant_id")
+    private String tenantId;
     private String code;
     private String name;
+    private String type;
+    @TableField("region_id")
+    private String regionId;
+    private String address;
+    @TableField(exist = false)
     private Integer status;
-    /** 本店今日售罄日期（等于当天则全店暂停开单） */
+    @TableField("today_amount")
+    private Long todayAmount;
+    @TableField("sold_out_date")
     private LocalDate soldOutDate;
+    @TableField("created_at")
     private LocalDateTime createdAt;
 }

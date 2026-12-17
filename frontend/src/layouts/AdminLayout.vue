@@ -10,14 +10,15 @@
       </RouterLink>
       <nav class="nav-list">
         <RouterLink
-          v-for="item in adminModules"
+          v-for="item in visibleModules"
           :key="item.key"
           :to="item.key === 'dashboard' ? '/admin' : `/admin/${item.key}`"
           class="nav-item"
           :class="{ active: activeKey === item.key }"
         >
-          <span class="nav-dot" />
-          {{ item.label }}
+          <span class="nav-no">{{ String(item.no).padStart(2, '0') }}</span>
+          <span class="nav-icon">{{ item.icon }}</span>
+          <span class="nav-label">{{ item.label }}</span>
         </RouterLink>
       </nav>
       <div class="sidebar-foot">演示数据 · 模拟流程</div>
@@ -29,7 +30,7 @@
         <div class="topbar-right">
           <span class="live-tag"><i />LIVE</span>
           <span class="tenant">{{ scenarioNames[demo.scenario] }} · 演示</span>
-          <span v-if="session" class="user-chip">{{ session.name }}</span>
+          <span v-if="session" class="user-chip">{{ session.name }} · {{ roleText }}</span>
           <button class="logout-btn" @click="onLogout">退出</button>
         </div>
       </header>
@@ -46,7 +47,7 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { adminModules } from '@/router'
 import { useDemoStore } from '@/stores/demo'
 import { scenarioNames } from '@/mock'
-import { getSession, logout } from '@/api/auth'
+import { can, getSession, logout } from '@/api/auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -54,6 +55,9 @@ const demo = useDemoStore()
 const activeKey = computed(() => (route.meta.menuKey as string) ?? 'dashboard')
 const currentTitle = computed(() => (route.meta.title as string) ?? '工作台')
 const session = computed(() => getSession())
+/** 菜单按权限点过滤（体验层；服务端每次访问重复校验） */
+const visibleModules = computed(() => adminModules.filter((m) => can(m.permission)))
+const roleText = computed(() => (session.value?.roles || []).join(' / ') || '未加载')
 
 function onLogout() {
   logout()
@@ -109,11 +113,12 @@ function onLogout() {
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   padding: 9px 12px;
   font-size: 13px;
   color: var(--ink-soft);
   border: 1px solid transparent;
+  border-left: 2px solid transparent;
   border-radius: 4px;
 }
 .nav-item:hover {
@@ -123,16 +128,31 @@ function onLogout() {
   background: var(--paper-card);
   color: var(--cinnabar);
   border-color: var(--line);
+  border-left-color: var(--cinnabar);
   font-weight: 500;
 }
-.nav-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--line-strong);
+.nav-no {
+  font-size: 11px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+  min-width: 16px;
 }
-.nav-item.active .nav-dot {
-  background: var(--cinnabar);
+.nav-item.active .nav-no {
+  color: var(--cinnabar);
+}
+.nav-icon {
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink-soft);
+  min-width: 18px;
+  text-align: center;
+}
+.nav-item.active .nav-icon {
+  color: var(--cinnabar);
+}
+.nav-label {
+  flex: 1;
+  white-space: nowrap;
 }
 .sidebar-foot {
   padding: 14px 16px;

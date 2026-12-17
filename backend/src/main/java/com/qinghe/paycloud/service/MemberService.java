@@ -78,6 +78,8 @@ public class MemberService {
         }
         Member member = new Member();
         member.setId(TimeUtil.newId("m"));
+        member.setMemberNo("M" + System.currentTimeMillis());
+        member.setStatus(1);
         member.setStoreId(staff.getStoreId());
         member.setName(name);
         member.setPhone(phone);
@@ -105,11 +107,13 @@ public class MemberService {
         log.setId(TimeUtil.newId("ml"));
         log.setStoreId(staff.getStoreId());
         log.setMemberId(member.getId());
-        log.setType("recharge");
+        log.setType("RECHARGE");
         log.setAmount(amount);
         log.setBalanceAfter(balanceAfter);
         log.setNote("门店充值 · 扫码");
         log.setCreatedBy(staff.getId());
+        log.setOperatorId(staff.getId());
+        log.setIdempotencyKey(TimeUtil.newId("idem"));
         log.setCreatedAt(LocalDateTime.now());
         memberLogMapper.insert(log);
         return toVo(member);

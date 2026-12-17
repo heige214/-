@@ -10,20 +10,30 @@ import StoreSettleView from '@/views/store/StoreSettleView.vue'
 import StoreStaffView from '@/views/store/StoreStaffView.vue'
 import StoreDeviceView from '@/views/store/StoreDeviceView.vue'
 
-const adminModules = [
-  { key: 'dashboard', label: '工作台' },
-  { key: 'transaction', label: '交易' },
-  { key: 'channel', label: '渠道' },
-  { key: 'split', label: '分账' },
-  { key: 'settlement', label: '清结算' },
-  { key: 'transfer', label: '转账' },
-  { key: 'store', label: '门店' },
-  { key: 'member', label: '会员' },
-  { key: 'report', label: '报表' },
-  { key: 'risk', label: '风控' },
-  { key: 'open', label: '开放平台' },
-  { key: 'system', label: '系统' },
-  { key: 'flow', label: '业务流程' },
+export interface AdminModule {
+  key: string
+  no: number
+  label: string
+  icon: string
+  /** 进入该模块所需权限点（体验层；服务端每次访问重复校验） */
+  permission: string
+}
+
+/** 后台 13 模块 → 权限点映射（名称按定稿模块导航，key/权限点不变） */
+export const adminModules: AdminModule[] = [
+  { key: 'dashboard', no: 1, label: '工作台', icon: '▦', permission: 'report:view' },
+  { key: 'transaction', no: 2, label: '交易中心', icon: '▤', permission: 'transaction:order:view' },
+  { key: 'channel', no: 3, label: '渠道中心', icon: '⛓', permission: 'channel:view' },
+  { key: 'split', no: 4, label: '账户与分账', icon: '⦀', permission: 'split:rule:view' },
+  { key: 'settlement', no: 5, label: '清结算中心', icon: '▣', permission: 'settle:report' },
+  { key: 'transfer', no: 6, label: '转账付款', icon: '⇄', permission: 'transfer:view' },
+  { key: 'store', no: 7, label: '门店与终端', icon: '⌂', permission: 'org:store:member:view' },
+  { key: 'member', no: 8, label: '会员与商品', icon: '☷', permission: 'member:info:view' },
+  { key: 'report', no: 9, label: '报表分析', icon: '▥', permission: 'report:view' },
+  { key: 'risk', no: 10, label: '风控预警', icon: '⛨', permission: 'risk:rule:edit' },
+  { key: 'open', no: 11, label: '开放平台', icon: '⊞', permission: 'open:app:view' },
+  { key: 'system', no: 12, label: '组织与系统', icon: '⚙', permission: 'org:system:config' },
+  { key: 'flow', no: 13, label: '业务流程说明', icon: '☰', permission: 'flow:definition:view' },
 ]
 
 export interface StorePage {
@@ -33,18 +43,20 @@ export interface StorePage {
   no: number
   icon: string
   component: Component
+  /** 进入该模块所需权限点 */
+  permission: string
   /** 仅店长可见/可进（如本店流水） */
   managerOnly?: boolean
 }
 
 /** 门店终端六大模块：path / 标题 / 侧栏编号与图标 */
-const storePages: StorePage[] = [
-  { key: 'cashier', label: '工作台', menuLabel: '工作台', no: 1, icon: '▣', component: CashierView },
-  { key: 'flow', label: '本店流水', menuLabel: '本店流水', no: 2, icon: '▤', component: StoreFlowView, managerOnly: true },
-  { key: 'member', label: '本店会员', menuLabel: '本店会员', no: 3, icon: '☺', component: StoreMemberView },
-  { key: 'settle', label: '交接班与交班记录', menuLabel: '交接班 · 交班记录', no: 4, icon: '♙', component: StoreSettleView },
-  { key: 'staff', label: '本店店员', menuLabel: '本店店员', no: 5, icon: '☷', component: StoreStaffView },
-  { key: 'device', label: '终端设备', menuLabel: '终端设备', no: 6, icon: '⛶', component: StoreDeviceView },
+export const storePages: StorePage[] = [
+  { key: 'cashier', permission: 'cashier:order:create', label: '工作台', menuLabel: '工作台', no: 1, icon: '▣', component: CashierView },
+  { key: 'flow', permission: 'flow:view', label: '本店流水', menuLabel: '本店流水', no: 2, icon: '▤', component: StoreFlowView, managerOnly: true },
+  { key: 'member', permission: 'member:info:view', label: '本店会员', menuLabel: '本店会员', no: 3, icon: '☺', component: StoreMemberView },
+  { key: 'settle', permission: 'shift:summary:view', label: '交接班与交班记录', menuLabel: '交接班 · 交班记录', no: 4, icon: '♙', component: StoreSettleView },
+  { key: 'staff', permission: 'staff:account:list', label: '本店店员', menuLabel: '本店店员', no: 5, icon: '☷', component: StoreStaffView },
+  { key: 'device', permission: 'device:view', label: '终端设备', menuLabel: '终端设备', no: 6, icon: '⛶', component: StoreDeviceView },
 ]
 
 const adminChildren: RouteRecordRaw[] = adminModules.map((m, i) => ({
@@ -119,5 +131,4 @@ router.afterEach((to) => {
   document.title = title ? `${title} · 青禾支付云` : '青禾支付云'
 })
 
-export { adminModules, storePages }
 export default router

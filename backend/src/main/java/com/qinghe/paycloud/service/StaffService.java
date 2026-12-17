@@ -11,8 +11,10 @@ import com.qinghe.paycloud.dto.StoreDtos.StaffStatusReq;
 import com.qinghe.paycloud.dto.StoreDtos.StaffVo;
 import com.qinghe.paycloud.entity.Shift;
 import com.qinghe.paycloud.entity.StoreStaff;
+import com.qinghe.paycloud.entity.SysUserRole;
 import com.qinghe.paycloud.mapper.ShiftMapper;
 import com.qinghe.paycloud.mapper.StoreStaffMapper;
+import com.qinghe.paycloud.mapper.SysUserRoleMapper;
 import com.qinghe.paycloud.staff.dto.StaffRegisterRequest;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -21,6 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.Map;
 
 /**
@@ -33,28 +37,44 @@ public class StaffService {
 
     private final StoreStaffMapper staffMapper;
     private final ShiftMapper shiftMapper;
+    private final SysUserRoleMapper userRoleMapper;
     private final AuditService auditService;
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
-    public StaffService(StoreStaffMapper staffMapper, ShiftMapper shiftMapper, AuditService auditService) {
+    public StaffService(StoreStaffMapper staffMapper, ShiftMapper shiftMapper, SysUserRoleMapper userRoleMapper, AuditService auditService) {
         this.staffMapper = staffMapper;
         this.shiftMapper = shiftMapper;
+        this.userRoleMapper = userRoleMapper;
         this.auditService = auditService;
     }
 
-    /** 店长看全店，店员只看自己 */
+    /** 店长与店员都可看本店全量名单（本店范围）；店员视图手机号脱敏，写操作由权限点强制拦截 */
     public List<StaffVo> list() {
         StoreStaff current = AuthContext.require();
         Shift active = findActiveShift(current.getStoreId());
         String onDutyId = active == null ? null : active.getCashierId();
-        if ("manager".equals(current.getRole())) {
-            List<StoreStaff> staff = staffMapper.selectList(new LambdaQueryWrapper<StoreStaff>()
-                    .eq(StoreStaff::getStoreId, current.getStoreId())
-                    .orderByAsc(StoreStaff::getCreatedAt)
-                    .orderByAsc(StoreStaff::getId));
-            return staff.stream().map(s -> toVo(s, s.getId().equals(onDutyId))).toList();
-        }
-        return List.of(toVo(current, current.getId().equals(onDutyId)));
+        Set<String> managerIds = managerUserIds();
+        boolean manager = managerIds.contains(current.getId());
+        LambdaQueryWrapper<StoreStaff> q = new LambdaQueryWrapper<StoreStaff>()
+                .eq(StoreStaff::getStoreId, current.getStoreId())
+                .orderByAsc(StoreStaff::getCreatedAt)
+                .orderByAsc(StoreStaff::getId);
+        if (!manager) q.eq(StoreStaff::getStatus, 1); // 店员只读视图不展示已停用账号
+        List<StoreStaff> staff = staffMapper.selectList(q);
+        return staff.stream().map(s -> toVo(s, s.getId().equals(onDutyId), manager, managerIds.contains(s.getId()))).toList();
+    }
+
+    /** 从 sys_user_role 取 STORE_MANAGER 用户集合（v1.3 角色真源） */
+    private Set<String> managerUserIds() {
+        return userRoleMapper.selectList(new LambdaQueryWrapper<SysUserRole>()
+                        .eq(SysUserRole::getRoleId, "STORE_MANAGER"))
+                .stream().map(SysUserRole::getUserId).collect(Collectors.toSet());
+    }
+
+    /** 手机号脱敏：保留前3后4，中间打码 */
+    static String maskPhone(String phone) {
+        if (phone == null || phone.length() < 7) return phone;
+        return phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4);
     }
 
     @Transactional
@@ -129,7 +149,7 @@ public class StaffService {
         shift.setStoreId(current.getStoreId());
         shift.setCashierId(target.getId());
         shift.setStartedAt(now);
-        shift.setStatus("active");
+        shift.setStatus("OPEN");
         shift.setOrderCount(0);
         shift.setReceivedAmount(0L);
         shift.setRefundAmount(0L);
@@ -149,15 +169,17 @@ public class StaffService {
     private Shift findActiveShift(String storeId) {
         return shiftMapper.selectOne(new LambdaQueryWrapper<Shift>()
                 .eq(Shift::getStoreId, storeId)
-                .eq(Shift::getStatus, "active")
+                .eq(Shift::getStatus, "OPEN")
                 .orderByDesc(Shift::getStartedAt)
                 .last("limit 1"));
     }
 
-    private StaffVo toVo(StoreStaff s, boolean onDuty) {
+    private StaffVo toVo(StoreStaff s, boolean onDuty) { return toVo(s, onDuty, true, "manager".equals(s.getRole())); }
+
+    private StaffVo toVo(StoreStaff s, boolean onDuty, boolean viewerManager, boolean isManager) {
         return new StaffVo(
-                s.getId(), s.getName(), s.getPhone(),
-                "manager".equals(s.getRole()) ? "manager" : "clerk",
+                s.getId(), s.getName(), viewerManager ? s.getPhone() : maskPhone(s.getPhone()),
+                isManager ? "manager" : "clerk",
                 (s.getStatus() != null && s.getStatus() == 1) ? "active" : "disabled",
                 onDuty,
                 s.getShiftName(),

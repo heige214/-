@@ -81,10 +81,16 @@ public class OrderAssembler {
                     o.getId(), o.getOrderNo(),
                     itemMap.getOrDefault(o.getId(), List.of()),
                     o.getSubtotal(), o.getDiscount(), o.getAmount(),
-                    o.getPayMethod(),
+                    switch (o.getPayMethod() == null ? "" : o.getPayMethod()) {
+                        case "SCAN" -> "scan"; case "CARD" -> "card"; case "BALANCE" -> "balance";
+                        default -> o.getPayMethod();
+                    },
                     o.getMemberId(),
                     o.getMemberId() == null ? null : memberNames.get(o.getMemberId()),
-                    o.getStatus(),
+                    switch (o.getStatus() == null ? "" : o.getStatus()) {
+                        case "SUCCESS" -> "paid"; case "REFUNDED" -> "refunded";
+                        default -> o.getStatus();
+                    },
                     o.getCashierId(),
                     staffNames.getOrDefault(o.getCashierId(), "未知"),
                     TimeUtil.fmt(o.getCreatedAt()),

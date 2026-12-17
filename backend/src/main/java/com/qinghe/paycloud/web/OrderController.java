@@ -1,5 +1,6 @@
 package com.qinghe.paycloud.web;
 
+import com.qinghe.paycloud.auth.RequirePermission;
 import com.qinghe.paycloud.common.Result;
 import com.qinghe.paycloud.dto.StoreDtos.CreateOrderReq;
 import com.qinghe.paycloud.dto.StoreDtos.OrderVo;
@@ -25,16 +26,19 @@ public class OrderController {
     }
 
     @GetMapping
+    @RequirePermission("flow:view")
     public Result<List<OrderVo>> list() {
         return Result.ok(orderService.listOrders());
     }
 
     @PostMapping
+    @RequirePermission("cashier:order:create")
     public Result<OrderVo> create(@RequestBody CreateOrderReq req) {
         return Result.ok(orderService.createOrder(req));
     }
 
     @PostMapping("/{id}/refund")
+    @RequirePermission("refund:initiate")
     public Result<OrderVo> refund(@PathVariable String id, @RequestBody(required = false) RefundReq req) {
         return Result.ok(orderService.refund(id, req));
     }

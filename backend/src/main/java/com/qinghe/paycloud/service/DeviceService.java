@@ -53,7 +53,7 @@ public class DeviceService {
         device.setName(name);
         device.setType(type);
         device.setCode(code);
-        device.setOnline(1);
+        device.setStatus("ONLINE");
         device.setLastActive(LocalDateTime.now());
         device.setCreatedAt(LocalDateTime.now());
         deviceMapper.insert(device);
@@ -69,8 +69,8 @@ public class DeviceService {
         if (device == null || !staff.getStoreId().equals(device.getStoreId())) {
             throw new BizException(30031, "设备不存在");
         }
-        boolean nextOnline = device.getOnline() == null || device.getOnline() != 1;
-        device.setOnline(nextOnline ? 1 : 0);
+        boolean nextOnline = !"ONLINE".equals(device.getStatus());
+        device.setStatus(nextOnline ? "ONLINE" : "OFFLINE");
         device.setLastActive(LocalDateTime.now());
         deviceMapper.updateById(device);
         auditService.record("DEVICE_TOGGLE_ONLINE", "device", device.getId(),
@@ -104,6 +104,6 @@ public class DeviceService {
 
     private DeviceVo toVo(Device d) {
         return new DeviceVo(d.getId(), d.getName(), toCnType(d.getType()), d.getCode(),
-                d.getOnline() != null && d.getOnline() == 1, TimeUtil.fmt(d.getLastActive()));
+                "ONLINE".equals(d.getStatus()), TimeUtil.fmt(d.getLastActive()));
     }
 }

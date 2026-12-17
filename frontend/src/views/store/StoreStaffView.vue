@@ -3,7 +3,7 @@
     <div class="sv-head">
       <div>
         <h2 class="sv-title">本店店员</h2>
-        <p class="sv-sub">查看店员名单与在岗状态、当班收银员；店长可开通账号、启用或停用店员</p>
+        <p class="sv-sub">查看本店店员名单与在岗状态、当班收银员；店长可开通账号、启用或停用店员，店员只读</p>
       </div>
       <div class="sv-actions">
         <button class="sv-btn primary" :disabled="!terminal.isManager" :title="terminal.isManager ? '' : '仅店长可新增店员'" @click="openAdd">＋ 给新店员开账号</button>
@@ -11,15 +11,15 @@
     </div>
 
     <div v-if="!terminal.isManager" class="sv-notice">
-      <span class="nt-tag">店员</span>
-      仅可查看自己的信息；开账号、启用停用与设置当班收银员由店长操作，工资与排班不在此范围内。
+      <span class="nt-tag">店员 · 只读</span>
+      可查看本店全部店员名单（手机号已脱敏）；开账号、启用停用与设置当班收银员由店长操作，工资与排班不在此范围内。
     </div>
 
     <div class="sv-kpis">
       <div class="paper-card sv-kpi">
         <div class="sv-kpi-label">店员总数</div>
         <div class="sv-kpi-value">{{ visibleStaff.length }}</div>
-        <div class="sv-kpi-hint">{{ terminal.isManager ? '含店长与已停用账号' : '仅显示自己' }}</div>
+        <div class="sv-kpi-hint">{{ terminal.isManager ? '含店长与已停用账号' : '本店全员（脱敏只读）' }}</div>
       </div>
       <div class="paper-card sv-kpi">
         <div class="sv-kpi-label">在岗人数</div>
@@ -41,7 +41,7 @@
       <div class="sv-table-wrap">
         <table class="sv-table">
           <thead>
-            <tr><th>姓名</th><th>手机号（账号）</th><th>身份</th><th>账号状态</th><th>在岗</th><th>班次</th><th>开通日期</th><th>操作</th></tr>
+            <tr><th>姓名</th><th>手机号{{ terminal.isManager ? "" : "（脱敏）" }}</th><th>身份</th><th>账号状态</th><th>在岗</th><th>班次</th><th>开通日期</th><th>操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="s in visibleStaff" :key="s.id">
@@ -71,7 +71,7 @@
                     :title="s.id === terminal.currentShift.cashierId ? '当班收银员不可停用，请先确认交班' : ''"
                     @click="onToggle(s)"
                   >{{ s.status === 'active' ? '停用' : '启用' }}</button>
-                  <span v-if="!terminal.isManager" class="muted">仅本人信息</span>
+                  <span v-if="!terminal.isManager" class="muted">只读</span>
                 </div>
               </td>
             </tr>
@@ -114,19 +114,14 @@
 import { computed, ref } from 'vue'
 import StoreModal from '@/components/store/StoreModal.vue'
 import { toast } from '@/composables/useToast'
-import { getSession } from '@/api/auth'
 import { registerStaff } from '@/api/staff'
 import { useStoreTerminal } from '@/stores/storeTerminal'
 import type { StoreStaff } from '@/types/store'
 
 const terminal = useStoreTerminal()
 
-/** 店员只看自己的信息；店长看全部 */
-const visibleStaff = computed(() => {
-  if (terminal.isManager) return terminal.staff
-  const id = getSession()?.staffId
-  return terminal.staff.filter((s) => s.id === id)
-})
+/** 店长与店员都看本店全员（店员视图手机号已由后端脱敏、仅只读） */
+const visibleStaff = computed(() => terminal.staff)
 
 const addVisible = ref(false)
 const formError = ref('')

@@ -1,26 +1,35 @@
 package com.qinghe.paycloud.entity;
-
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
-
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Data
-@TableName("member_log")
+@TableName("member_wallet_transactions")
 public class MemberLog {
-
     @TableId(type = IdType.INPUT)
     private String id;
+    @TableField("tenant_id")
+    private String tenantId;
+    @TableField("store_id")
     private String storeId;
+    @TableField("member_id")
     private String memberId;
-    /** recharge 充值 / consume 消费 / refund 退款退回 */
     private String type;
     private Long amount;
+    @TableField("balance_after")
     private Long balanceAfter;
+    @TableField("idempotency_key")
+    private String idempotencyKey;
+    @TableField("operator_id")
+    private String operatorId;
+    @TableField("order_id")
     private String orderId;
+    @TableField(exist = false)
     private String note;
+    @TableField(exist = false)
     private String createdBy;
-    private LocalDateTime createdAt;
+    @TableField("created_at")
+    private java.time.LocalDateTime createdAt;
 }
