@@ -79,18 +79,19 @@
               <td>{{ payMethodNames[o.method] }}</td>
               <td class="num">{{ o.discount ? `−¥${fen(o.discount)}` : '—' }}</td>
               <td class="num strong">¥{{ fen(o.amount) }}</td>
-              <td><span class="sv-tag" :class="o.status === 'paid' ? 'ok' : 'danger'">{{ o.status === 'paid' ? '已支付' : '已退款' }}</span></td>
+              <td><span class="sv-tag" :class="statusClass(o)">{{ statusText(o) }}</span></td>
               <td>{{ o.cashierName }}</td>
               <td>
                 <div class="row-actions">
                   <button class="sv-btn sm" @click="openDetail(o)">详情</button>
                   <button
-                    v-if="o.status === 'paid'"
+                    v-if="o.status === 'paid' && o.refundStatus !== 'PENDING'"
                     class="sv-btn sm danger"
                     :disabled="!terminal.isManager"
                     :title="terminal.isManager ? '退款' : '仅店长可退款'"
                     @click="onRefund(o)"
                   >退款</button>
+                  <span v-else-if="o.refundStatus === 'PENDING'" class="sv-tag info">待复核</span>
                 </div>
               </td>
             </tr>
@@ -105,10 +106,11 @@
         <dl class="sv-detail">
           <dt>订单号</dt><dd class="mono">{{ detail.orderNo }}</dd>
           <dt>下单时间</dt><dd>{{ detail.createdAt }}</dd>
-          <dt>状态</dt><dd><span class="sv-tag" :class="detail.status === 'paid' ? 'ok' : 'danger'">{{ detail.status === 'paid' ? '已支付' : '已退款' }}</span></dd>
+          <dt>状态</dt><dd><span class="sv-tag" :class="statusClass(detail)">{{ statusText(detail) }}</span></dd>
           <dt>支付方式</dt><dd>{{ payMethodNames[detail.method] }}</dd>
           <dt>会员</dt><dd>{{ detail.memberName ?? '散客' }}</dd>
           <dt>收银员</dt><dd>{{ detail.cashierName }}</dd>
+          <dt v-if="detail.refundStatus === 'PENDING'">退款</dt><dd v-if="detail.refundStatus === 'PENDING'">已提交复核，尚未退款</dd>
           <dt v-if="detail.refundAt">退款时间</dt><dd v-if="detail.refundAt">{{ detail.refundAt }} · {{ detail.refundBy }}</dd>
         </dl>
         <div class="sv-divider" />
@@ -132,7 +134,7 @@
       <template #footer>
         <button class="sv-btn" @click="detailVisible = false">关闭</button>
         <button
-          v-if="detail && detail.status === 'paid'"
+          v-if="detail && detail.status === 'paid' && detail.refundStatus !== 'PENDING'"
           class="sv-btn danger"
           :disabled="!terminal.isManager"
           @click="onRefund(detail)"
@@ -177,6 +179,14 @@ function resetFilters() {
   keyword.value = ''; status.value = ''; method.value = ''; cashier.value = ''
 }
 function openDetail(o: StoreOrder) { detail.value = o; detailVisible.value = true }
+function statusText(o: StoreOrder) {
+  if (o.refundStatus === 'PENDING') return '待复核'
+  return o.status === 'paid' ? '已支付' : '已退款'
+}
+function statusClass(o: StoreOrder) {
+  if (o.refundStatus === 'PENDING') return 'info'
+  return o.status === 'paid' ? 'ok' : 'danger'
+}
 
 async function onRefund(o: StoreOrder) {
   const r = await terminal.refundOrder(o.id)

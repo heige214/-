@@ -48,7 +48,8 @@ export const storeApi = {
   /** 模拟支付：success=true 模拟渠道成功，false 模拟失败（订单关闭） */
   simulatePayment: (paymentId: string, success: boolean) =>
     http<StoreOrder>(`/payments/${paymentId}/simulate`, { method: 'POST', body: { success } }),
-  refundOrder: (id: string) => http<StoreOrder>(`/orders/${id}/refund`, { method: 'POST', body: {} }),
+  refundOrder: (id: string) =>
+    http<{ order: StoreOrder; pendingApproval: boolean }>(`/orders/${id}/refund`, { method: 'POST', body: {} }),
 
   members: () => http<StoreMember[]>('/members'),
   createMember: (body: { name: string; phone: string; level: MemberLevel }) =>

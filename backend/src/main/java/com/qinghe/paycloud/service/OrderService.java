@@ -11,6 +11,7 @@ import com.qinghe.paycloud.dto.StoreDtos.OrderItemReq;
 import com.qinghe.paycloud.dto.StoreDtos.OrderVo;
 import com.qinghe.paycloud.dto.StoreDtos.PaymentSimulateReq;
 import com.qinghe.paycloud.dto.StoreDtos.RefundReq;
+import com.qinghe.paycloud.dto.StoreDtos.RefundResult;
 import com.qinghe.paycloud.entity.Member;
 import com.qinghe.paycloud.entity.MemberWalletTransaction;
 import com.qinghe.paycloud.entity.OrderEvent;
@@ -249,17 +250,24 @@ public class OrderService {
     @Transactional
     public OrderVo simulatePayment(String paymentId, PaymentSimulateReq req) {
         CurrentUser current = Access.requirePerm("cashier:order:create", "无收银收款权限");
-        Payment payment = paymentMapper.selectByIdForUpdate(paymentId);
+        Payment lookedUp = paymentMapper.selectById(paymentId);
+        if (lookedUp == null || !current.tenantId().equals(lookedUp.getTenantId())) {
+            throw new BizException(30040, "支付单不存在");
+        }
+        // 先锁订单再锁支付单，和退款、删除会员一样都是订单在会员之前，避免交叉死锁。
+        // 并发的第二次请求会等到第一次提交，再看到已支付并直接返回。
+        StoreOrder order = orderMapper.selectByIdForUpdate(lookedUp.getOrderId());
+        if (order == null || !current.tenantId().equals(order.getTenantId())
+                || !current.storeId().equals(order.getStoreId())) {
+            throw new BizException(30040, "支付单不存在");
+        }
+        // 订单已锁定后再按支付单行加锁；重复查询返回当前读，能看到首个事务已提交的支付状态
+        Payment payment = paymentMapper.selectByIdForUpdate(lookedUp.getId());
         if (payment == null || !current.tenantId().equals(payment.getTenantId())) {
             throw new BizException(30040, "支付单不存在");
         }
-        StoreOrder order = orderMapper.selectById(payment.getOrderId());
-        if (order == null || !current.storeId().equals(order.getStoreId())) {
-            throw new BizException(30040, "支付单不存在");
-        }
-        // 幂等：已支付成功的直接返回当前结果
         if ("SUCCESS".equals(payment.getStatus()) && "SUCCESS".equals(order.getStatus())) {
-            return assembler.toVo(order);
+            return toVo(order, payment);
         }
         if (!"PENDING".equals(payment.getStatus()) || !"PENDING".equals(order.getStatus())) {
             throw new BizException(30041, "支付单已结束，请重新发起收款");
@@ -267,38 +275,43 @@ public class OrderService {
         if (!current.userId().equals(order.getCashierId())) {
             throw new BizException(30042, "仅下单收银员可操作支付");
         }
+        // 交班会先锁班次再写快照；这里持有同一行锁，班次已 CLOSED 时不能再入账或扣储值
+        Shift shift = order.getShiftId() == null ? null : shiftMapper.selectByIdForUpdate(order.getShiftId());
+        if (shift == null || !current.tenantId().equals(shift.getTenantId())
+                || !current.storeId().equals(shift.getStoreId()) || !"OPEN".equals(shift.getStatus())) {
+            throw new BizException(30043, "该班次已交班，不能继续收款");
+        }
         boolean success = req == null || !Boolean.FALSE.equals(req.success());
         LocalDateTime now = LocalDateTime.now();
+        Member lockedMember = order.getMemberId() == null ? null : memberMapper.selectOne(
+                new LambdaQueryWrapper<Member>().eq(Member::getId, order.getMemberId()).last("FOR UPDATE"));
 
         if (!success) {
-            payment.setStatus("FAILED");
-            paymentMapper.updateById(payment);
-            order.setStatus("CLOSED");
-            orderMapper.updateById(order);
+            if (!markPaymentFinished(payment, order, "FAILED", "CLOSED", null)) {
+                throw new BizException(30041, "支付单已结束，请重新发起收款");
+            }
             saveOrderEvent(current.tenantId(), order.getId(), "PAY_CALLBACK", "FAILED", "模拟支付失败，订单关闭");
-            return assembler.toVo(order);
+            return toVo(order, payment);
         }
 
         if ("BALANCE".equals(order.getPayMethod())) {
-            // 下单时的余额校验只是预检，同一会员可能有多笔待支付储值单，必须在行锁下重新校验并扣减
-            Member member = order.getMemberId() == null ? null : memberMapper.selectByIdForUpdate(order.getMemberId());
-            if (member == null) {
+            if (lockedMember == null) {
                 throw new BizException(30015, "会员不存在，无法完成储值支付");
             }
-            if (member.getBalance() < payment.getAmount()) {
+            if (lockedMember.getBalance() < payment.getAmount()) {
                 throw new BizException(30016, "会员储值余额不足");
             }
-            long balanceAfter = member.getBalance() - payment.getAmount();
-            long totalConsumed = (member.getTotalConsumed() == null ? 0 : member.getTotalConsumed()) + payment.getAmount();
+            long balanceAfter = lockedMember.getBalance() - payment.getAmount();
+            long totalConsumed = (lockedMember.getTotalConsumed() == null ? 0 : lockedMember.getTotalConsumed()) + payment.getAmount();
             memberMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Member>()
-                    .eq(Member::getId, member.getId())
+                    .eq(Member::getId, lockedMember.getId())
                     .set(Member::getBalance, balanceAfter)
                     .set(Member::getTotalConsumed, totalConsumed));
 
             MemberWalletTransaction tx = new MemberWalletTransaction();
             tx.setId(TimeUtil.newId("ml"));
             tx.setTenantId(current.tenantId());
-            tx.setMemberId(member.getId());
+            tx.setMemberId(lockedMember.getId());
             tx.setStoreId(current.storeId());
             tx.setType("CONSUME");
             tx.setAmount(-payment.getAmount());
@@ -310,14 +323,54 @@ public class OrderService {
             walletMapper.insert(tx);
         }
 
-        payment.setStatus("SUCCESS");
-        payment.setPaidAt(now);
-        paymentMapper.updateById(payment);
-        order.setStatus("SUCCESS");
-        orderMapper.updateById(order);
+        if (!markPaymentFinished(payment, order, "SUCCESS", "SUCCESS", now)) {
+            throw new BizException(30041, "支付单已结束，请重新发起收款");
+        }
         saveOrderEvent(current.tenantId(), order.getId(), "PAY_CALLBACK", "SUCCESS",
                 "模拟支付成功（" + payment.getPayMethod() + "）");
-        return assembler.toVo(order);
+        return toVo(order, payment);
+    }
+
+    /**
+     * 组装订单时带上当前事务已经锁定或更新的支付单。
+     * 事务开头的普通查询会建立可重复读快照，后面再查 payments 可能仍是 PENDING。
+     */
+    private OrderVo toVo(StoreOrder order, Payment payment) {
+        OrderVo vo = assembler.toVo(order);
+        if (vo == null || payment == null) {
+            return vo;
+        }
+        return new OrderVo(
+                vo.id(), vo.orderNo(), vo.items(),
+                vo.subtotal(), vo.discount(), vo.amount(),
+                vo.method(), vo.memberId(), vo.memberName(),
+                vo.status(), vo.cashierId(), vo.cashierName(),
+                vo.createdAt(), vo.refundAt(), vo.refundBy(),
+                payment.getId(), payment.getStatus(), vo.refundStatus());
+    }
+
+    /** 仅当支付单和订单都还是 PENDING 时才落终态，避免覆盖已关闭或已支付的单据。 */
+    private boolean markPaymentFinished(Payment payment, StoreOrder order, String paymentStatus,
+                                        String orderStatus, LocalDateTime paidAt) {
+        var paymentUpdate = new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Payment>()
+                .eq(Payment::getId, payment.getId())
+                .eq(Payment::getStatus, "PENDING")
+                .set(Payment::getStatus, paymentStatus);
+        if (paidAt != null) {
+            paymentUpdate.set(Payment::getPaidAt, paidAt);
+        }
+        int paymentRows = paymentMapper.update(null, paymentUpdate);
+        int orderRows = orderMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<StoreOrder>()
+                .eq(StoreOrder::getId, order.getId())
+                .eq(StoreOrder::getStatus, "PENDING")
+                .set(StoreOrder::getStatus, orderStatus));
+        if (paymentRows != 1 || orderRows != 1) {
+            return false;
+        }
+        payment.setStatus(paymentStatus);
+        payment.setPaidAt(paidAt);
+        order.setStatus(orderStatus);
+        return true;
     }
 
     private void saveOrderEvent(String tenantId, String orderId, String eventType, String statusCode, String description) {
@@ -332,70 +385,210 @@ public class OrderService {
         orderEventMapper.insert(event);
     }
 
-    /** 退款：需 refund:initiate（仅店长）；更新订单状态、写 refunds 退款单；储值支付退回余额并记流水 */
+    /** 店长持 refund:initiate 可直接退完的单笔上限（分）。超出须另一人持 refund:approve 复核。 */
+    private static final long DIRECT_REFUND_LIMIT_FEN = 50000L;
+
+    /**
+     * 退款：需 refund:initiate。订单行锁后只有把 SUCCESS 条件更新为 REFUNDED 的一方能入账。
+     * 实付不超过 500 元直接完成；超过则只落 PENDING 退款单，等 refund:approve 复核。
+     */
     @Transactional
-    public OrderVo refund(String orderId, RefundReq req) {
+    public RefundResult refund(String orderId, RefundReq req) {
         CurrentUser current = Access.requirePerm("refund:initiate", "仅店长可操作退款");
+        StoreOrder order = lockStoreOrder(orderId, current);
+        if (!"SUCCESS".equals(order.getStatus())) {
+            throw new BizException(30017, "该订单已退款");
+        }
+        if (activeRefund(current, order.getId()) != null) {
+            throw new BizException(30019, "该订单已有退款单，不能重复退款");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        String reason = refundReason(req);
+        long amount = order.getPaidAmount() == null ? 0L : order.getPaidAmount();
+        if (amount > DIRECT_REFUND_LIMIT_FEN) {
+            Refund refund = newRefund(current, order, amount, reason, "PENDING", null, now);
+            refundMapper.insert(refund);
+            saveOrderEvent(current.tenantId(), order.getId(), "STATUS_CHANGE", "PENDING",
+                    "超过 500 元，已提交退款复核：" + reason);
+            auditService.record("REFUND_SUBMIT", "order", order.getId(),
+                    Map.of("orderNo", order.getOrderNo(), "amount", amount));
+            return new RefundResult(assembler.toVo(order), true);
+        }
+        Refund refund = newRefund(current, order, amount, reason, "DONE", null, now);
+        refundMapper.insert(refund);
+        settleRefund(current, order, refund, reason, now);
+        return new RefundResult(assembler.toVo(order), false);
+    }
+
+    /** 超额退款复核：需 refund:approve，且不能复核自己发起的退款。通过后才改订单并退回储值。 */
+    @Transactional
+    public OrderVo approveRefund(String orderId) {
+        CurrentUser current = Access.requirePerm("refund:approve", "无退款复核权限");
+        StoreOrder order = lockStoreOrder(orderId, current);
+        if (!"SUCCESS".equals(order.getStatus())) {
+            throw new BizException(30017, "该订单已退款");
+        }
+        Refund pending = pendingRefund(current, order.getId());
+        if (pending == null) {
+            throw new BizException(30021, "没有待复核的退款");
+        }
+        if (current.userId().equals(pending.getOperatorId())) {
+            throw new BizException(20005, "退款发起与复核不能是同一人");
+        }
+        long amount = pending.getAmount() == null ? 0L : pending.getAmount();
+        if (amount <= DIRECT_REFUND_LIMIT_FEN) {
+            throw new BizException(30021, "该退款无需复核");
+        }
+        int claimed = refundMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Refund>()
+                .eq(Refund::getId, pending.getId())
+                .eq(Refund::getTenantId, current.tenantId())
+                .eq(Refund::getStatus, "PENDING")
+                .set(Refund::getStatus, "DONE")
+                .set(Refund::getApproverId, current.userId()));
+        if (claimed != 1) {
+            throw new BizException(30021, "没有待复核的退款");
+        }
+        pending.setStatus("DONE");
+        pending.setApproverId(current.userId());
+        String reason = pending.getReason() == null || pending.getReason().isBlank() ? "店长退款" : pending.getReason();
+        settleRefund(current, order, pending, reason, LocalDateTime.now());
+        return assembler.toVo(order);
+    }
+
+    /** 驳回超额退款：订单保持已支付，发起人可以重新提交。 */
+    @Transactional
+    public OrderVo rejectRefund(String orderId, RefundReq req) {
+        CurrentUser current = Access.requirePerm("refund:approve", "无退款复核权限");
+        String reason = req != null && req.reason() != null ? req.reason().trim() : "";
+        if (reason.isEmpty()) {
+            throw new BizException(10001, "请填写驳回原因");
+        }
+        StoreOrder order = lockStoreOrder(orderId, current);
+        Refund pending = pendingRefund(current, order.getId());
+        if (pending == null) {
+            throw new BizException(30021, "没有待复核的退款");
+        }
+        if (current.userId().equals(pending.getOperatorId())) {
+            throw new BizException(20005, "退款发起与复核不能是同一人");
+        }
+        int claimed = refundMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Refund>()
+                .eq(Refund::getId, pending.getId())
+                .eq(Refund::getTenantId, current.tenantId())
+                .eq(Refund::getStatus, "PENDING")
+                .set(Refund::getStatus, "REJECTED")
+                .set(Refund::getApproverId, current.userId()));
+        if (claimed != 1) {
+            throw new BizException(30021, "没有待复核的退款");
+        }
+        saveOrderEvent(current.tenantId(), order.getId(), "STATUS_CHANGE", "REJECTED", "退款复核驳回：" + reason);
+        auditService.record("REFUND_REJECT", "order", order.getId(),
+                Map.of("orderNo", order.getOrderNo(), "reason", reason));
+        return assembler.toVo(order);
+    }
+
+    private StoreOrder lockStoreOrder(String orderId, CurrentUser current) {
         StoreOrder order = orderMapper.selectByIdForUpdate(orderId);
         if (order == null || !current.tenantId().equals(order.getTenantId())
                 || !current.storeId().equals(order.getStoreId())) {
             throw new BizException(30018, "订单不存在");
         }
-        if (!"SUCCESS".equals(order.getStatus())) {
-            throw new BizException(30017, "该订单已退款");
-        }
-        LocalDateTime now = LocalDateTime.now();
-        String reason = req != null && req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : "店长退款";
-        order.setStatus("REFUNDED");
-        orderMapper.updateById(order);
+        return order;
+    }
 
-        String refundId = TimeUtil.newId("rf");
+    /** 未结束的退款：待复核、已通过、已完成。驳回后可以重新发起。 */
+    private Refund activeRefund(CurrentUser current, String orderId) {
+        return refundMapper.selectOne(new LambdaQueryWrapper<Refund>()
+                .eq(Refund::getTenantId, current.tenantId())
+                .eq(Refund::getOrderId, orderId)
+                .in(Refund::getStatus, List.of("PENDING", "APPROVED", "DONE"))
+                .orderByDesc(Refund::getCreatedAt)
+                .last("limit 1"));
+    }
+
+    private Refund pendingRefund(CurrentUser current, String orderId) {
+        return refundMapper.selectOne(new LambdaQueryWrapper<Refund>()
+                .eq(Refund::getTenantId, current.tenantId())
+                .eq(Refund::getOrderId, orderId)
+                .eq(Refund::getStatus, "PENDING")
+                .orderByDesc(Refund::getCreatedAt)
+                .last("limit 1"));
+    }
+
+    private static String refundReason(RefundReq req) {
+        if (req != null && req.reason() != null && !req.reason().isBlank()) {
+            return req.reason().trim();
+        }
+        return "店长退款";
+    }
+
+    private Refund newRefund(CurrentUser current, StoreOrder order, long amount, String reason,
+                             String status, String approverId, LocalDateTime now) {
         Refund refund = new Refund();
-        refund.setId(refundId);
+        refund.setId(TimeUtil.newId("rf"));
         refund.setTenantId(current.tenantId());
         refund.setOrderId(order.getId());
         refund.setStoreId(current.storeId());
-        refund.setAmount(order.getPaidAmount());
+        refund.setAmount(amount);
         refund.setReason(reason);
-        refund.setStatus("DONE");
+        refund.setStatus(status);
         refund.setOperatorId(current.userId());
+        refund.setApproverId(approverId);
         refund.setCreatedAt(now);
-        refundMapper.insert(refund);
+        return refund;
+    }
+
+    /**
+     * 把仍为 SUCCESS 的订单改为 REFUNDED，并同步支付单与储值。
+     * 条件更新影响行数为 0 时说明并发退款已经完成，整笔事务回滚。
+     */
+    private void settleRefund(CurrentUser current, StoreOrder order, Refund refund, String reason, LocalDateTime now) {
+        int updated = orderMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<StoreOrder>()
+                .eq(StoreOrder::getId, order.getId())
+                .eq(StoreOrder::getTenantId, order.getTenantId())
+                .eq(StoreOrder::getStatus, "SUCCESS")
+                .set(StoreOrder::getStatus, "REFUNDED"));
+        if (updated != 1) {
+            throw new BizException(30017, "该订单已退款");
+        }
+        order.setStatus("REFUNDED");
 
         paymentMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Payment>()
                 .eq(Payment::getTenantId, current.tenantId())
                 .eq(Payment::getOrderId, order.getId())
                 .eq(Payment::getStatus, "SUCCESS")
                 .set(Payment::getStatus, "REFUNDED"));
-        saveOrderEvent(current.tenantId(), order.getId(), "STATUS_CHANGE", "REFUNDED",
-                "退款完成：" + reason);
-
-        if ("BALANCE".equals(order.getPayMethod()) && order.getMemberId() != null) {
-            Member member = memberMapper.selectByIdForUpdate(order.getMemberId());
-            if (member != null) {
-                long balanceAfter = member.getBalance() + order.getPaidAmount();
-                member.setBalance(balanceAfter);
-                memberMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Member>()
-                        .eq(Member::getId, member.getId())
-                        .set(Member::getBalance, balanceAfter));
-
-                MemberWalletTransaction tx = new MemberWalletTransaction();
-                tx.setId(TimeUtil.newId("ml"));
-                tx.setTenantId(current.tenantId());
-                tx.setMemberId(member.getId());
-                tx.setStoreId(current.storeId());
-                tx.setType("REFUND_REVERSE");
-                tx.setAmount(order.getPaidAmount());
-                tx.setBalanceAfter(balanceAfter);
-                tx.setOrderId(order.getId());
-                tx.setOperatorId(current.userId());
-                tx.setIdempotencyKey("REFUND:" + refundId);
-                tx.setCreatedAt(now);
-                walletMapper.insert(tx);
-            }
-        }
+        saveOrderEvent(current.tenantId(), order.getId(), "STATUS_CHANGE", "REFUNDED", "退款完成：" + reason);
+        creditBalance(current, order, refund, now);
         auditService.record("REFUND", "order", order.getId(),
-                Map.of("orderNo", order.getOrderNo(), "amount", order.getPaidAmount()));
-        return assembler.toVo(order);
+                Map.of("orderNo", order.getOrderNo(), "amount", refund.getAmount() == null ? 0L : refund.getAmount()));
+    }
+
+    private void creditBalance(CurrentUser current, StoreOrder order, Refund refund, LocalDateTime now) {
+        if (!"BALANCE".equals(order.getPayMethod()) || order.getMemberId() == null) {
+            return;
+        }
+        Member member = memberMapper.selectByIdForUpdate(order.getMemberId());
+        if (member == null) {
+            return;
+        }
+        long paid = order.getPaidAmount() == null ? 0L : order.getPaidAmount();
+        long balanceAfter = member.getBalance() + paid;
+        memberMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Member>()
+                .eq(Member::getId, member.getId())
+                .set(Member::getBalance, balanceAfter));
+
+        MemberWalletTransaction tx = new MemberWalletTransaction();
+        tx.setId(TimeUtil.newId("ml"));
+        tx.setTenantId(current.tenantId());
+        tx.setMemberId(member.getId());
+        tx.setStoreId(current.storeId());
+        tx.setType("REFUND_REVERSE");
+        tx.setAmount(paid);
+        tx.setBalanceAfter(balanceAfter);
+        tx.setOrderId(order.getId());
+        tx.setOperatorId(current.userId());
+        tx.setIdempotencyKey("REFUND:" + refund.getId());
+        tx.setCreatedAt(now);
+        walletMapper.insert(tx);
     }
 }

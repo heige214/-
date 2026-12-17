@@ -4,6 +4,7 @@ import com.qinghe.paycloud.common.Result;
 import com.qinghe.paycloud.dto.StoreDtos.CreateOrderReq;
 import com.qinghe.paycloud.dto.StoreDtos.OrderVo;
 import com.qinghe.paycloud.dto.StoreDtos.RefundReq;
+import com.qinghe.paycloud.dto.StoreDtos.RefundResult;
 import com.qinghe.paycloud.service.OrderService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,7 +36,17 @@ public class OrderController {
     }
 
     @PostMapping("/{id}/refund")
-    public Result<OrderVo> refund(@PathVariable String id, @RequestBody(required = false) RefundReq req) {
+    public Result<RefundResult> refund(@PathVariable String id, @RequestBody(required = false) RefundReq req) {
         return Result.ok(orderService.refund(id, req));
+    }
+
+    @PostMapping("/{id}/refund/approve")
+    public Result<OrderVo> approveRefund(@PathVariable String id) {
+        return Result.ok(orderService.approveRefund(id));
+    }
+
+    @PostMapping("/{id}/refund/reject")
+    public Result<OrderVo> rejectRefund(@PathVariable String id, @RequestBody(required = false) RefundReq req) {
+        return Result.ok(orderService.rejectRefund(id, req));
     }
 }

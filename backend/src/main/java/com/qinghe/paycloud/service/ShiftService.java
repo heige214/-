@@ -171,7 +171,8 @@ public class ShiftService {
     @Transactional
     public ShiftRecordVo confirm(String shiftId, ConfirmShiftReq req) {
         CurrentUser current = Access.requirePerm("shift:close:confirm", "仅当班收银员本人可确认交班");
-        Shift shift = shiftMapper.selectById(shiftId);
+        // 先锁班次再汇总订单，避免交班快照落库后仍有收款把该班次改成已支付
+        Shift shift = shiftMapper.selectByIdForUpdate(shiftId);
         if (shift == null || !current.tenantId().equals(shift.getTenantId())
                 || !current.storeId().equals(shift.getStoreId())) {
             throw new BizException(30020, "当前没有进行中的班次");
