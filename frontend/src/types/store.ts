@@ -4,7 +4,7 @@ export type PayMethod = 'scan' | 'card' | 'balance'
 export type OrderStatus = 'paid' | 'refunded'
 export type StaffLevel = 'manager' | 'clerk'
 export type MemberLevel = '普通' | '银卡' | '金卡'
-export type DeviceType = 'POS' | '收款码' | '平板'
+export type DeviceType = 'POS' | '收款码' | '平板' | '打印机'
 
 export const payMethodNames: Record<PayMethod, string> = {
   scan: '扫码支付',
@@ -20,6 +20,7 @@ export const memberLevelConfig: Record<MemberLevel, { discount: number; label: s
 
 /** 商品 */
 export interface StoreProduct {
+  id: string
   name: string
   price: number
   color: string
@@ -65,7 +66,7 @@ export interface StoreMember {
 export interface MemberLog {
   id: string
   memberId: string
-  type: 'recharge' | 'consume'
+  type: 'recharge' | 'consume' | 'refund'
   amount: number
   note: string
   createdAt: string
@@ -109,10 +110,27 @@ export interface ShiftRecord {
 
 /** 当前班次 */
 export interface CurrentShift {
+  id?: string
   cashierId: string
   cashierName: string
   startedAt: string
   orderCount: number
+}
+
+/** 日结明细：按天 + 收款方式汇总 */
+export interface DailyMethodStat {
+  count: number
+  amount: number
+}
+
+export interface DailySummary {
+  /** yyyy-MM-dd */
+  date: string
+  methods: Record<PayMethod, DailyMethodStat>
+  totalCount: number
+  totalAmount: number
+  refundCount: number
+  refundAmount: number
 }
 
 /** 门店状态快照（持久化用） */

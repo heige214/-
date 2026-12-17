@@ -2,20 +2,29 @@
   <div>
     <div class="sv-head">
       <div>
-        <h2 class="sv-title">交接班与日结</h2>
-        <p class="sv-sub">汇总当班实收、退款与差异，由店长确认交班并保留日结历史</p>
+        <h2 class="sv-title">交接班与交班记录</h2>
+        <p class="sv-sub">汇总当班实收、退款与差异，由当班收银员本人确认交班并归档，店长与店员均可查看交班记录</p>
       </div>
       <div class="sv-actions">
-        <button class="sv-btn primary" :disabled="!terminal.isManager" :title="terminal.isManager ? '' : '仅店长可确认交班'" @click="openConfirm">确认交班</button>
+        <button
+          class="sv-btn primary"
+          :disabled="!terminal.isOnDuty"
+          :title="terminal.isOnDuty ? '' : terminal.currentShift.cashierId ? '仅当班收银员本人可确认交班' : '当前未开班'"
+          @click="openConfirm"
+        >确认交班</button>
       </div>
     </div>
 
-    <div v-if="!terminal.isManager" class="sv-notice">
-      <span class="nt-tag">店员</span>
-      可查看当班汇总与日结历史，确认交班仅店长可操作。
+    <div v-if="!terminal.currentShift.cashierId" class="sv-notice">
+      <span class="nt-tag">未开班</span>
+      当前没有当班收银员，请店长在「本店店员」中指定当班收银员后开始收款；交班记录仍可查看。
+    </div>
+    <div v-else-if="!terminal.isOnDuty" class="sv-notice">
+      <span class="nt-tag">仅查看</span>
+      仅当班收银员 {{ terminal.currentShift.cashierName }} 本人可确认交班，其余人只能查看当班汇总与交班记录。
     </div>
 
-    <div class="sv-notice" style="background: rgba(17, 94, 89, 0.06)">
+    <div v-if="terminal.currentShift.cashierId" class="sv-notice" style="background: rgba(17, 94, 89, 0.06)">
       <span class="nt-tag" style="color: #115e59; border-color: #115e59">当班</span>
       收银员 {{ terminal.currentShift.cashierName }} · 开班时间 {{ terminal.currentShift.startedAt }}
     </div>
@@ -27,9 +36,9 @@
         <div class="sv-kpi-hint">含已退款订单</div>
       </div>
       <div class="paper-card sv-kpi">
-        <div class="sv-kpi-label">当班实收</div>
+        <div class="sv-kpi-label">当班实收（实时）</div>
         <div class="sv-kpi-value ok">¥{{ fen(terminal.shiftSummary.received) }}</div>
-        <div class="sv-kpi-hint">已支付订单金额合计</div>
+        <div class="sv-kpi-hint">已支付订单金额合计，随收款实时更新</div>
       </div>
       <div class="paper-card sv-kpi">
         <div class="sv-kpi-label">当班退款</div>
@@ -60,15 +69,46 @@
           </tbody>
         </table>
       </div>
-      <div v-if="!terminal.shiftOrders.length" class="sv-empty">本班暂无订单</div>
+      <div v-if="!terminal.shiftOrders.length" class="sv-empty">
+        {{ terminal.currentShift.cashierId ? '本班暂无订单' : '当前未开班' }}
+      </div>
     </div>
 
     <div class="paper-card sv-panel">
-      <div class="sv-panel-title">日结历史 <small>最近 {{ terminal.shifts.length }} 次交班</small></div>
+      <div class="sv-panel-title">日结明细 <small>按天汇总各收款方式的金额与笔数</small></div>
       <div class="sv-table-wrap">
         <table class="sv-table">
           <thead>
-            <tr><th>日期</th><th>当班收银员</th><th>订单数</th><th>实收</th><th>退款</th><th>实点金额</th><th>差异</th><th>确认人</th><th>确认时间</th></tr>
+            <tr>
+              <th>日期</th>
+              <th>扫码支付</th>
+              <th>银行卡</th>
+              <th>会员储值</th>
+              <th>合计</th>
+              <th>退款（不计入实收）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="d in terminal.dailySummaries" :key="d.date">
+              <td class="num">{{ d.date }}</td>
+              <td class="num">{{ d.methods.scan.count }} 笔<br /><span class="strong">¥{{ fen(d.methods.scan.amount) }}</span></td>
+              <td class="num">{{ d.methods.card.count }} 笔<br /><span class="strong">¥{{ fen(d.methods.card.amount) }}</span></td>
+              <td class="num">{{ d.methods.balance.count }} 笔<br /><span class="strong">¥{{ fen(d.methods.balance.amount) }}</span></td>
+              <td class="num strong">{{ d.totalCount }} 笔<br />¥{{ fen(d.totalAmount) }}</td>
+              <td class="num muted">{{ d.refundCount ? `${d.refundCount} 笔 · ¥${fen(d.refundAmount)}` : '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="!terminal.dailySummaries.length" class="sv-empty">暂无日结明细</div>
+    </div>
+
+    <div class="paper-card sv-panel">
+      <div class="sv-panel-title">交班记录 <small>最近 {{ terminal.shifts.length }} 次交班</small></div>
+      <div class="sv-table-wrap">
+        <table class="sv-table">
+          <thead>
+            <tr><th>开班日期</th><th>当班收银员</th><th>订单数</th><th>实收</th><th>退款</th><th>实点金额</th><th>差异</th><th>交班人</th><th>交班时间</th></tr>
           </thead>
           <tbody>
             <tr v-for="s in terminal.shifts" :key="s.id">
@@ -87,10 +127,10 @@
           </tbody>
         </table>
       </div>
-      <div v-if="!terminal.shifts.length" class="sv-empty">暂无日结记录</div>
+      <div v-if="!terminal.shifts.length" class="sv-empty">暂无交班记录</div>
     </div>
 
-    <StoreModal v-model="confirmVisible" title="确认交班 · 日结">
+    <StoreModal v-model="confirmVisible" title="确认交班">
       <dl class="sv-detail">
         <dt>当班收银员</dt><dd>{{ terminal.currentShift.cashierName }}</dd>
         <dt>当班订单数</dt><dd>{{ terminal.shiftSummary.orders }} 笔</dd>
@@ -107,7 +147,7 @@
         <strong :style="{ color: diff === 0 ? 'var(--success)' : 'var(--cinnabar)' }">
           {{ diff === 0 ? '平账' : `${diff > 0 ? '+' : '−'}¥${fen(Math.abs(diff))}` }}
         </strong>
-        。确认后归档为日结记录并开启新班次。
+        。确认后归档为交班记录并清空当班，需店长在「本店店员」重新指定当班收银员后开始新班次。
       </p>
       <p v-if="formError" class="sv-error">{{ formError }}</p>
       <template #footer>
@@ -136,13 +176,14 @@ const countedFen = computed(() => Math.round(Number(countedYuan.value) * 100))
 const diff = computed(() => countedFen.value - net.value)
 
 function openConfirm() {
-  if (!terminal.isManager) { toast('仅店长可确认交班', true); return }
+  if (!terminal.currentShift.cashierId) { toast('当前未开班，无法交班', true); return }
+  if (!terminal.isOnDuty) { toast('仅当班收银员本人可确认交班', true); return }
   countedYuan.value = net.value / 100
   formError.value = ''
   confirmVisible.value = true
 }
-function onConfirm() {
-  const r = terminal.confirmShift(countedFen.value)
+async function onConfirm() {
+  const r = await terminal.confirmShift(countedFen.value)
   if (!r.ok) { formError.value = r.message; return }
   confirmVisible.value = false
   toast(r.message)

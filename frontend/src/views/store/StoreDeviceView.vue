@@ -3,17 +3,22 @@
     <div class="sv-head">
       <div>
         <h2 class="sv-title">终端设备</h2>
-        <p class="sv-sub">查看本店 POS、收款码与平板的在线状态与最近活动</p>
+        <p class="sv-sub">查看本店 POS、扫码盒、打印机与收款立牌的在线状态与最近活动{{ terminal.isManager ? '，登记与维护本店设备' : '' }}</p>
       </div>
       <div class="sv-actions">
+        <button v-if="terminal.isManager" class="sv-btn primary" @click="openAdd">＋ 登记设备</button>
         <span class="sv-tag ok">{{ onlineCount }} 台在线</span>
         <span class="sv-tag danger">{{ offlineCount }} 台离线</span>
       </div>
     </div>
 
-    <div class="sv-notice">
+    <div v-if="!terminal.isManager" class="sv-notice">
       <span class="nt-tag">只读</span>
-      设备状态供店长与店员共同查看；设备登记与配置由超级管理员在「组织与系统」中维护。
+      设备由店长登记与维护，你只能查看本店设备状态。
+    </div>
+    <div v-else class="sv-notice">
+      <span class="nt-tag">店长</span>
+      可登记本店 POS / 收款码 / 平板 / 打印机并维护在线状态；设备编号须全店唯一。
     </div>
 
     <div class="sv-kpis">
@@ -31,7 +36,7 @@
       </div>
       <div class="paper-card sv-kpi">
         <div class="sv-kpi-label">在线率</div>
-        <div class="sv-kpi-value">{{ Math.round(onlineCount / terminal.devices.length * 100) }}%</div>
+        <div class="sv-kpi-value">{{ terminal.devices.length ? Math.round(onlineCount / terminal.devices.length * 100) : 0 }}%</div>
       </div>
     </div>
 
@@ -64,21 +69,49 @@
         <div class="device-code">{{ d.code }}</div>
         <dl class="sv-detail" style="grid-template-columns: 72px 1fr; margin: 12px 0 0">
           <dt>类型</dt><dd>{{ d.type }}</dd>
-          <dt>最近活动</dt><dd class="num">{{ d.lastActive.slice(5) }}</dd>
+          <dt>最近活动</dt><dd class="num">{{ d.lastActive ? d.lastActive.slice(5) : '—' }}</dd>
         </dl>
+        <div v-if="terminal.isManager" class="device-actions">
+          <button class="sv-btn sm" @click="onToggle(d)">{{ d.online ? '设为离线' : '设为在线' }}</button>
+        </div>
       </div>
     </div>
     <div v-if="!filtered.length" class="paper-card sv-panel sv-empty">没有符合条件的设备</div>
+
+    <StoreModal v-model="addVisible" title="登记本店设备">
+      <div class="sv-form-row">
+        <label>设备名称</label>
+        <input v-model="addForm.name" class="sv-input" placeholder="如 收银台 POS 2 号机" />
+      </div>
+      <div class="sv-form-row">
+        <label>设备类型</label>
+        <select v-model="addForm.type" class="sv-select">
+          <option v-for="t in deviceTypes" :key="t" :value="t">{{ t }}</option>
+        </select>
+      </div>
+      <div class="sv-form-row">
+        <label>设备编号</label>
+        <input v-model="addForm.code" class="sv-input" placeholder="如 POS-GM-005" />
+      </div>
+      <p v-if="formError" class="sv-error">{{ formError }}</p>
+      <p class="sv-hint">登记后设备默认在线，可在设备卡片上切换在线 / 离线；编号全店唯一。</p>
+      <template #footer>
+        <button class="sv-btn" @click="addVisible = false">取消</button>
+        <button class="sv-btn primary" @click="onAdd">确认登记</button>
+      </template>
+    </StoreModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import StoreModal from '@/components/store/StoreModal.vue'
+import { toast } from '@/composables/useToast'
 import { useStoreTerminal } from '@/stores/storeTerminal'
 import type { DeviceType } from '@/types/store'
 
 const terminal = useStoreTerminal()
-const deviceTypes: DeviceType[] = ['POS', '收款码', '平板']
+const deviceTypes: DeviceType[] = ['POS', '收款码', '平板', '打印机']
 const type = ref<DeviceType | ''>('')
 const status = ref('')
 
@@ -88,7 +121,30 @@ const filtered = computed(() => terminal.devices.filter((d) =>
   (!type.value || d.type === type.value) &&
   (!status.value || (status.value === 'online' ? d.online : !d.online)),
 ))
-const iconOf = (t: DeviceType) => ({ POS: '▣', 收款码: '▦', 平板: '▤' })[t]
+const iconOf = (t: DeviceType) => ({ POS: '▣', 收款码: '▦', 平板: '▤', 打印机: '▥' })[t]
+
+const addVisible = ref(false)
+const formError = ref('')
+const addForm = ref<{ name: string; type: DeviceType; code: string }>({ name: '', type: 'POS', code: '' })
+
+function openAdd() {
+  if (!terminal.isManager) { toast('仅店长可登记本店设备', true); return }
+  addForm.value = { name: '', type: 'POS', code: '' }
+  formError.value = ''
+  addVisible.value = true
+}
+
+async function onAdd() {
+  const r = await terminal.addDevice(addForm.value)
+  if (!r.ok) { formError.value = r.message; return }
+  addVisible.value = false
+  toast(r.message)
+}
+
+async function onToggle(d: { id: string }) {
+  const r = await terminal.toggleDeviceOnline(d.id)
+  toast(r.message, !r.ok)
+}
 </script>
 
 <style scoped>
@@ -110,6 +166,10 @@ const iconOf = (t: DeviceType) => ({ POS: '▣', 收款码: '▦', 平板: '▤'
   font-family: var(--font-serif); font-size: 15px; font-weight: 500; margin: 0 0 4px;
 }
 .device-code { font-size: 11px; color: var(--ink-faint); letter-spacing: 0.5px; }
+.device-actions {
+  display: flex; justify-content: flex-end; margin-top: 12px; padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
 @media (max-width: 1100px) {
   .device-grid { grid-template-columns: repeat(2, 1fr); }
 }

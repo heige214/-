@@ -20,11 +20,22 @@
       <span class="nt-tag">店员</span>
       可正常点单收银；「本店今日售罄」仅店长可标记。
     </div>
+    <div v-if="!terminal.currentShift.cashierId" class="sv-notice">
+      <span class="nt-tag">未开班</span>
+      当前未开班，请店长在「本店店员」中指定当班收银员后再收款。
+    </div>
+    <div v-else-if="!terminal.isOnDuty" class="sv-notice">
+      <span class="nt-tag">非当班</span>
+      当前当班收银员为 {{ terminal.currentShift.cashierName }}，仅本人可开单收款。
+    </div>
 
     <div class="cashier-grid">
       <!-- 商品区 -->
       <section class="paper-card sv-panel product-panel">
-        <div class="sv-panel-title">选择商品 <small>点击加入订单</small></div>
+        <div class="sv-panel-title">
+          <span>选择商品 <small>点击加入订单</small></span>
+          <button v-if="terminal.isManager" class="sv-btn sm" @click="openAddProduct">＋ 添加商品</button>
+        </div>
         <div class="products">
           <div
             v-for="p in terminal.products"
@@ -44,7 +55,7 @@
 
       <!-- 订单区 -->
       <section class="paper-card sv-panel order-panel">
-        <div class="sv-panel-title">当前订单 <small>{{ terminal.currentShift.cashierName }} 当班</small></div>
+        <div class="sv-panel-title">当前订单 <small>{{ terminal.currentShift.cashierId ? `${terminal.currentShift.cashierName} 当班` : '未开班' }}</small></div>
 
         <div v-if="cart.length" class="cart-list">
           <div v-for="line in cart" :key="line.name" class="cart-line">
@@ -111,8 +122,8 @@
           <div class="amount-total"><span>应收</span><strong>¥{{ fen(total) }}</strong></div>
         </div>
 
-        <button class="pay-btn" :disabled="!cart.length || terminal.soldOut" @click="submitOrder">
-          {{ terminal.soldOut ? '本店今日已售罄' : '确认收款' }}
+        <button class="pay-btn" :disabled="!cart.length || terminal.soldOut || !terminal.isOnDuty" @click="submitOrder">
+          {{ !terminal.currentShift.cashierId ? '未开班，暂不可收款' : !terminal.isOnDuty ? '仅当班收银员可收款' : terminal.soldOut ? '本店今日已售罄' : '确认收款' }}
         </button>
       </section>
     </div>
@@ -121,7 +132,7 @@
     <StoreModal v-model="receiptVisible" title="收款凭证">
       <div v-if="lastOrder" class="receipt">
         <span class="receipt-seal seal" :class="{ stamped }">收讫</span>
-        <p class="receipt-shop">青禾支付云 · {{ demo.currentStore.name }}</p>
+        <p class="receipt-shop">青禾支付云 · {{ getSession()?.storeName || '门店' }}</p>
         <p class="receipt-amount">¥{{ fen(lastOrder.amount) }}</p>
         <div class="receipt-divider">· · · · · · · ·</div>
         <div class="receipt-row"><span>订单号</span><span>{{ lastOrder.orderNo }}</span></div>
@@ -137,11 +148,46 @@
         <div v-if="lastOrder.discount > 0" class="receipt-line off">
           <span>会员优惠</span><span>− ¥{{ fen(lastOrder.discount) }}</span>
         </div>
-        <small>本凭证为演示数据 · 已记入本店流水</small>
+        <small>本凭证为收款凭证 · 已记入本店流水</small>
       </div>
       <template #footer>
         <button class="sv-btn" @click="receiptVisible = false">关闭</button>
         <button class="sv-btn primary" @click="receiptVisible = false">完成</button>
+      </template>
+    </StoreModal>
+
+    <!-- 添加商品（仅店长） -->
+    <StoreModal v-model="productVisible" title="添加商品">
+      <div class="sv-form-row">
+        <label>商品名称</label>
+        <input v-model="productForm.name" class="sv-input" placeholder="如 桂花酒酿" maxlength="64" />
+      </div>
+      <div class="sv-form-row">
+        <label>单价（元）</label>
+        <input v-model.number="productForm.priceYuan" class="sv-input" type="number" min="0.01" step="0.01" placeholder="例如 18" />
+      </div>
+      <div class="sv-form-row">
+        <label>商品色块</label>
+        <div class="color-row">
+          <button
+            v-for="c in presetColors"
+            :key="c"
+            type="button"
+            class="color-dot"
+            :class="{ active: productForm.color === c }"
+            :style="{ background: c }"
+            :aria-label="`色块 ${c}`"
+            @click="productForm.color = c"
+          />
+        </div>
+      </div>
+      <p v-if="productError" class="sv-error">{{ productError }}</p>
+      <p class="sv-hint">新商品添加后立即上架，所有店员在收银台可见；商品名称本店唯一。</p>
+      <template #footer>
+        <button class="sv-btn" @click="productVisible = false">取消</button>
+        <button class="sv-btn primary" :disabled="productSubmitting" @click="onAddProduct">
+          {{ productSubmitting ? '添加中…' : '确认添加' }}
+        </button>
       </template>
     </StoreModal>
   </div>
@@ -151,11 +197,10 @@
 import { computed, nextTick, ref } from 'vue'
 import StoreModal from '@/components/store/StoreModal.vue'
 import { toast } from '@/composables/useToast'
-import { useDemoStore } from '@/stores/demo'
+import { getSession } from '@/api/auth'
 import { useStoreTerminal } from '@/stores/storeTerminal'
 import { memberLevelConfig, payMethodNames, type PayMethod, type StoreMember, type StoreOrder, type StoreProduct } from '@/types/store'
 
-const demo = useDemoStore()
 const terminal = useStoreTerminal()
 
 const fen = (v: number) => (v / 100).toFixed(2)
@@ -169,6 +214,37 @@ const payMethod = ref<PayMethod>('scan')
 const receiptVisible = ref(false)
 const stamped = ref(false)
 const lastOrder = ref<StoreOrder | null>(null)
+
+// 添加商品（店长）
+const presetColors = ['#cfe0c3', '#e2cfb8', '#f2d9a8', '#e8dda6', '#d8d2b0', '#e6dcc8']
+const productVisible = ref(false)
+const productSubmitting = ref(false)
+const productError = ref('')
+const productForm = ref({ name: '', priceYuan: 18, color: presetColors[0] })
+
+function openAddProduct() {
+  if (!terminal.isManager) { toast('仅店长可添加商品', true); return }
+  productForm.value = { name: '', priceYuan: 18, color: presetColors[0] }
+  productError.value = ''
+  productVisible.value = true
+}
+
+async function onAddProduct() {
+  if (productSubmitting.value) return
+  const name = productForm.value.name.trim()
+  const price = Math.round(Number(productForm.value.priceYuan) * 100)
+  if (!name) { productError.value = '请填写商品名称'; return }
+  if (!Number.isFinite(price) || price <= 0) { productError.value = '请输入正确的单价'; return }
+  productSubmitting.value = true
+  try {
+    const r = await terminal.addProduct({ name, price, color: productForm.value.color })
+    if (!r.ok) { productError.value = r.message; return }
+    productVisible.value = false
+    toast(r.message)
+  } finally {
+    productSubmitting.value = false
+  }
+}
 
 const methods = [
   { key: 'scan' as const, label: '扫码支付', icon: '▦' },
@@ -210,14 +286,14 @@ function clearMember() {
   if (payMethod.value === 'balance') payMethod.value = 'scan'
 }
 
-function onToggleSoldOut() {
-  const ok = terminal.toggleSoldOut()
-  toast(ok ? (terminal.soldOut ? '已标记本店今日售罄' : '已取消售罄标记') : '仅店长可操作', !ok)
+async function onToggleSoldOut() {
+  const r = await terminal.toggleSoldOut()
+  toast(r.message, !r.ok)
 }
 
 async function submitOrder() {
-  const result = terminal.createOrder({
-    items: cart.value.map((l) => ({ name: l.name, price: l.product.price, qty: l.qty })),
+  const result = await terminal.createOrder({
+    items: cart.value.map((l) => ({ productId: l.product.id, qty: l.qty })),
     method: payMethod.value,
     memberId: member.value?.id,
   })
@@ -339,6 +415,13 @@ async function submitOrder() {
   cursor: pointer; font-family: inherit;
 }
 .pay-btn:disabled { background: var(--line-strong); cursor: not-allowed; }
+.color-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.color-dot {
+  width: 28px; height: 28px; border-radius: 50%;
+  border: 2px solid transparent; cursor: pointer; padding: 0;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.color-dot.active { border-color: var(--cinnabar); }
 .receipt { text-align: center; padding: 6px 0; font-family: var(--font-serif); }
 .receipt-seal {
   width: 54px; height: 54px; font-size: 15px; margin: 0 auto 14px;

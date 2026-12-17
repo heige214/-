@@ -19,29 +19,41 @@
       <div class="login-card paper-card">
         <div class="role-tag">{{ isAdmin ? '企业后台' : '门店终端' }}</div>
         <h2>{{ isAdmin ? '管理员登录' : '收银员登录' }}</h2>
-        <p class="login-sub">请输入账号与密码，登录后进入{{ isAdmin ? '企业管理后台' : '门店收银终端' }}</p>
+        <p class="login-sub">
+          {{ isAdmin ? '企业后台暂未开放真实登录，当前仅提供门店终端登录。' : '请输入手机号与密码，登录后进入门店收银终端' }}
+        </p>
 
-        <form class="login-form" @submit.prevent="onSubmit">
-          <label class="field">
-            <span class="field-label">账号</span>
-            <input v-model="username" type="text" autocomplete="username" placeholder="请输入账号" />
-          </label>
-          <label class="field">
-            <span class="field-label">密码</span>
-            <input v-model="password" type="password" autocomplete="current-password" placeholder="请输入密码" />
-          </label>
-          <p v-if="error" class="error-msg">{{ error }}</p>
-          <button type="submit" class="login-btn">登 录</button>
-        </form>
+        <template v-if="isAdmin">
+          <RouterLink class="login-btn link-btn" :to="{ path: '/login', query: { role: 'store', redirect: '/store' } }">
+            前往门店终端登录
+          </RouterLink>
+        </template>
 
-        <div class="demo-tip">
-          <div class="tip-title">演示账号（静态数据）</div>
-          <div v-for="a in accounts" :key="a.username" class="tip-row">
-            <span>{{ a.title }}</span>
-            <button type="button" @click="fillAccount(a)">{{ a.username }} / {{ a.password }}</button>
+        <template v-else>
+          <form class="login-form" @submit.prevent="onSubmit">
+            <label class="field">
+              <span class="field-label">手机号（账号）</span>
+              <input v-model="username" type="text" autocomplete="username" placeholder="请输入手机号" />
+            </label>
+            <label class="field">
+              <span class="field-label">密码</span>
+              <input v-model="password" type="password" autocomplete="current-password" placeholder="请输入密码" />
+            </label>
+            <p v-if="error" class="error-msg">{{ error }}</p>
+            <button type="submit" class="login-btn" :disabled="loading">
+              {{ loading ? '登录中…' : '登 录' }}
+            </button>
+          </form>
+
+          <div class="demo-tip">
+            <div class="tip-title">演示账号（数据库种子，初始密码 123456）</div>
+            <div v-for="a in accounts" :key="a.username" class="tip-row">
+              <span>{{ a.title }}</span>
+              <button type="button" @click="fillAccount(a)">{{ a.username }} / {{ a.password }}</button>
+            </div>
+            <p class="tip-foot">账号由店长在「本店店员」中开通，手机号即登录账号，密码经后端 BCrypt 校验。</p>
           </div>
-          <p class="tip-foot">当前为静态演示账号，后期接入数据库后替换为真实登录。</p>
-        </div>
+        </template>
 
         <RouterLink to="/site" class="back-home">← 返回官网首页</RouterLink>
       </div>
@@ -52,7 +64,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { demoAccounts, login, type Account, type LoginRole } from '@/api/auth'
+import { login, type LoginRole } from '@/api/auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -67,22 +79,33 @@ const redirect = computed(() => {
 const username = ref('')
 const password = ref('')
 const error = ref('')
-const accounts = computed(() => demoAccounts(role.value))
+const loading = ref(false)
 
-function fillAccount(account: Account) {
+const accounts = [
+  { title: '店长 · 王店长', username: '13900001001', password: '123456' },
+  { title: '店员 · 小李', username: '13900001002', password: '123456' },
+]
+
+function fillAccount(account: { username: string; password: string }) {
   username.value = account.username
   password.value = account.password
   error.value = ''
 }
 
-function onSubmit() {
+async function onSubmit() {
+  if (loading.value) return
   error.value = ''
-  const result = login(username.value, password.value, role.value)
-  if (!result.ok) {
-    error.value = result.message
-    return
+  loading.value = true
+  try {
+    const result = await login(username.value, password.value, role.value)
+    if (!result.ok) {
+      error.value = result.message
+      return
+    }
+    await router.replace(redirect.value)
+  } finally {
+    loading.value = false
   }
-  router.replace(redirect.value)
 }
 </script>
 
@@ -222,6 +245,18 @@ function onSubmit() {
 }
 .login-btn:hover {
   background: #0d4f4a;
+}
+.login-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.link-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  letter-spacing: 1px;
+  font-size: 14px;
+  text-decoration: none;
 }
 .demo-tip {
   margin-top: 26px;

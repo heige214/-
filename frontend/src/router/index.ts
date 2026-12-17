@@ -1,5 +1,6 @@
+import type { Component } from 'vue'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { hasAccess } from '@/api/auth'
+import { hasAccess, isManager } from '@/api/auth'
 import DashboardView from '@/views/admin/DashboardView.vue'
 import ModuleView from '@/views/admin/ModuleView.vue'
 import CashierView from '@/views/store/CashierView.vue'
@@ -25,12 +26,23 @@ const adminModules = [
   { key: 'flow', label: '业务流程' },
 ]
 
+export interface StorePage {
+  key: string
+  label: string
+  menuLabel: string
+  no: number
+  icon: string
+  component: Component
+  /** 仅店长可见/可进（如本店流水） */
+  managerOnly?: boolean
+}
+
 /** 门店终端六大模块：path / 标题 / 侧栏编号与图标 */
-const storePages = [
+const storePages: StorePage[] = [
   { key: 'cashier', label: '工作台', menuLabel: '工作台', no: 1, icon: '▣', component: CashierView },
-  { key: 'flow', label: '本店流水', menuLabel: '本店流水', no: 2, icon: '▤', component: StoreFlowView },
+  { key: 'flow', label: '本店流水', menuLabel: '本店流水', no: 2, icon: '▤', component: StoreFlowView, managerOnly: true },
   { key: 'member', label: '本店会员', menuLabel: '本店会员', no: 3, icon: '☺', component: StoreMemberView },
-  { key: 'settle', label: '交接班与日结', menuLabel: '交接班 · 日结', no: 4, icon: '♙', component: StoreSettleView },
+  { key: 'settle', label: '交接班与交班记录', menuLabel: '交接班 · 交班记录', no: 4, icon: '♙', component: StoreSettleView },
   { key: 'staff', label: '本店店员', menuLabel: '本店店员', no: 5, icon: '☷', component: StoreStaffView },
   { key: 'device', label: '终端设备', menuLabel: '终端设备', no: 6, icon: '⛶', component: StoreDeviceView },
 ]
@@ -94,6 +106,10 @@ router.beforeEach((to) => {
   }
   if (to.path.startsWith('/store') && !hasAccess('store')) {
     return { path: '/login', query: { role: 'store', redirect: to.fullPath } }
+  }
+  // 本店流水仅店长可访问，店员直接输地址也回到工作台
+  if (to.path.startsWith('/store/flow') && !isManager()) {
+    return { path: '/store' }
   }
   return true
 })

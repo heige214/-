@@ -25,12 +25,12 @@ export function timeStr(hours = 0, minutes = 0): string {
 }
 
 export const storeProducts: StoreProduct[] = [
-  { name: '茉莉奶绿', price: 1800, color: '#cfe0c3' },
-  { name: '乌龙拿铁', price: 2200, color: '#e2cfb8' },
-  { name: '杨枝甘露', price: 2600, color: '#f2d9a8' },
-  { name: '柠檬红茶', price: 1600, color: '#e8dda6' },
-  { name: '桂花乌龙', price: 2000, color: '#d8d2b0' },
-  { name: '生椰拿铁', price: 2400, color: '#e6dcc8' },
+  { id: 'p1', name: '茉莉奶绿', price: 1800, color: '#cfe0c3' },
+  { id: 'p2', name: '乌龙拿铁', price: 2200, color: '#e2cfb8' },
+  { id: 'p3', name: '杨枝甘露', price: 2600, color: '#f2d9a8' },
+  { id: 'p4', name: '柠檬红茶', price: 1600, color: '#e8dda6' },
+  { id: 'p5', name: '桂花乌龙', price: 2000, color: '#d8d2b0' },
+  { id: 'p6', name: '生椰拿铁', price: 2400, color: '#e6dcc8' },
 ]
 
 let seq = 100
@@ -119,17 +119,19 @@ const seedLogs: MemberLog[] = [
 ]
 
 const seedStaff: StoreStaff[] = [
-  { id: 'st1', name: '王店长', phone: '13900001001', level: 'manager', status: 'active', onDuty: true, shift: '早班', createdAt: dateStr(-300) },
+  { id: 'st1', name: '王店长', phone: '13900001001', level: 'manager', status: 'active', onDuty: false, shift: '早班', createdAt: dateStr(-300) },
   { id: 'st2', name: '小李', phone: '13900001002', level: 'clerk', status: 'active', onDuty: true, shift: '早班', createdAt: dateStr(-180) },
   { id: 'st3', name: '小赵', phone: '13900001003', level: 'clerk', status: 'active', onDuty: false, shift: '晚班', createdAt: dateStr(-90) },
   { id: 'st4', name: '小孙', phone: '13900001004', level: 'clerk', status: 'disabled', onDuty: false, shift: '晚班', createdAt: dateStr(-220) },
 ]
 
-const seedDevices: StoreDevice[] = [
-  { id: 'd1', name: '收银台 POS 主机', type: 'POS', code: 'POS-GM-001', online: true, lastActive: t(0, 1) },
-  { id: 'd2', name: '柜台收款码立牌', type: '收款码', code: 'QR-GM-002', online: true, lastActive: t(0, 8) },
-  { id: 'd3', name: '点单平板 A', type: '平板', code: 'PAD-GM-003', online: true, lastActive: t(0, 14) },
-  { id: 'd4', name: '点单平板 B', type: '平板', code: 'PAD-GM-004', online: false, lastActive: t(6, 12) },
+export const seedDevices: StoreDevice[] = [
+  { id: 'd1', name: 'POS 一体机 #1', type: 'POS', code: 'POS-GM-001', online: true, lastActive: t(0, 1) },
+  { id: 'd2', name: 'POS 一体机 #2', type: 'POS', code: 'POS-GM-002', online: true, lastActive: t(0, 2) },
+  { id: 'd3', name: '吧台扫码盒', type: '收款码', code: 'SCAN-GM-001', online: true, lastActive: t(0, 5) },
+  { id: 'd4', name: '小票打印机', type: '打印机', code: 'PRT-GM-001', online: true, lastActive: t(0, 3) },
+  { id: 'd5', name: '门口收款立牌', type: '收款码', code: 'QR-GM-002', online: true, lastActive: t(0, 6) },
+  { id: 'd6', name: '备用 POS', type: 'POS', code: 'POS-GM-003', online: false, lastActive: t(8, 30) },
 ]
 
 const seedShifts: ShiftRecord[] = [
