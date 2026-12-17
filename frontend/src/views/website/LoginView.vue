@@ -20,17 +20,10 @@
         <div class="role-tag">{{ isAdmin ? '企业后台' : '门店终端' }}</div>
         <h2>{{ isAdmin ? '管理员登录' : '收银员登录' }}</h2>
         <p class="login-sub">
-          {{ isAdmin ? '企业后台暂未开放真实登录，当前仅提供门店终端登录。' : '请输入手机号与密码，登录后进入门店收银终端' }}
+          {{ isAdmin ? '请输入管理员账号与密码，登录后按角色权限展示模块' : '请输入手机号与密码，登录后进入门店收银终端' }}
         </p>
 
-        <template v-if="isAdmin">
-          <RouterLink class="login-btn link-btn" :to="{ path: '/login', query: { role: 'store', redirect: '/store' } }">
-            前往门店终端登录
-          </RouterLink>
-        </template>
-
-        <template v-else>
-          <form class="login-form" @submit.prevent="onSubmit">
+        <form class="login-form" @submit.prevent="onSubmit">
             <label class="field">
               <span class="field-label">手机号（账号）</span>
               <input v-model="username" type="text" autocomplete="username" placeholder="请输入手机号" />
@@ -46,14 +39,13 @@
           </form>
 
           <div class="demo-tip">
-            <div class="tip-title">演示账号（数据库种子，初始密码 123456）</div>
-            <div v-for="a in accounts" :key="a.username" class="tip-row">
+            <div class="tip-title">演示账号 · 每个角色一个真实数据库用户（统一密码 123456）</div>
+            <div v-for="a in accounts.filter(a => a.role === (isAdmin ? 'admin' : 'store'))" :key="a.username" class="tip-row">
               <span>{{ a.title }}</span>
               <button type="button" @click="fillAccount(a)">{{ a.username }} / {{ a.password }}</button>
             </div>
-            <p class="tip-foot">账号由店长在「本店店员」中开通，手机号即登录账号，密码经后端 BCrypt 校验。</p>
+            <p class="tip-foot">全部来自 qinghe_pay_cloud.sys_user · BCrypt 校验 · 登录后菜单按该角色权限点过滤，可切换账号观察差异。</p>
           </div>
-        </template>
 
         <RouterLink to="/site" class="back-home">← 返回官网首页</RouterLink>
       </div>
@@ -81,15 +73,32 @@ const password = ref('')
 const error = ref('')
 const loading = ref(false)
 
-const accounts = [
-  { title: '店长 · 王店长', username: '13900001001', password: '123456' },
-  { title: '店员 · 小李', username: '13900001002', password: '123456' },
+interface DemoAccount { title: string; username: string; password: string; role: LoginRole }
+const PWD = '123456'
+/** 12 个角色各一个真实数据库用户（qinghe_pay_cloud.sys_user），密码统一 123456 */
+const accounts: DemoAccount[] = [
+  { title: '超级管理员 · 全部权限', username: 'admin', password: PWD, role: 'admin' },
+  { title: '财务总监 · 清结算/审批', username: 'finance_director', password: PWD, role: 'admin' },
+  { title: '首席财务官 · 转账终审', username: 'cfo', password: PWD, role: 'admin' },
+  { title: '财务专员 · 转账/退款', username: 'finance_specialist', password: PWD, role: 'admin' },
+  { title: '部门主管 · 复核(区域)', username: 'dept_supervisor', password: PWD, role: 'admin' },
+  { title: '审批人 · 本级审批', username: 'approver', password: PWD, role: 'admin' },
+  { title: '运营经理 · 交易/商品', username: 'operations', password: PWD, role: 'admin' },
+  { title: '风控专员 · 规则/预警', username: 'risk', password: PWD, role: 'admin' },
+  { title: '平台商户管理员 · 分账', username: 'merchant_admin', password: PWD, role: 'admin' },
+  { title: '查看者 · 只读', username: 'viewer', password: PWD, role: 'admin' },
+  { title: '门店店长 · 本店全部', username: '13900001001', password: PWD, role: 'store' },
+  { title: '门店店员 · 收银/会员', username: '13900001002', password: PWD, role: 'store' },
 ]
 
-function fillAccount(account: { username: string; password: string }) {
+function fillAccount(account: DemoAccount) {
   username.value = account.username
   password.value = account.password
   error.value = ''
+  // 若账号与当前端不匹配，自动切到对应端
+  if (account.role !== role.value) {
+    router.replace({ path: '/login', query: { role: account.role, redirect: account.role === 'admin' ? '/admin' : '/store' } })
+  }
 }
 
 async function onSubmit() {

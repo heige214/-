@@ -1,5 +1,6 @@
 package com.qinghe.paycloud.web;
 
+import com.qinghe.paycloud.auth.RequirePermission;
 import com.qinghe.paycloud.common.Result;
 import com.qinghe.paycloud.dto.StoreDtos.LevelReq;
 import com.qinghe.paycloud.dto.StoreDtos.MemberCreateReq;
@@ -30,31 +31,37 @@ public class MemberController {
     }
 
     @GetMapping
+    @RequirePermission("member:info:view")
     public Result<List<MemberVo>> list() {
         return Result.ok(memberService.list());
     }
 
     @PostMapping
+    @RequirePermission("member:info:create")
     public Result<MemberVo> create(@Valid @RequestBody MemberCreateReq req) {
         return Result.ok(memberService.create(req));
     }
 
     @GetMapping("/{id}/logs")
+    @RequirePermission("member:record:view")
     public Result<List<MemberLogVo>> logs(@PathVariable String id) {
         return Result.ok(memberService.logs(id));
     }
 
     @PostMapping("/{id}/recharge")
+    @RequirePermission("member:balance:recharge")
     public Result<MemberVo> recharge(@PathVariable String id, @Valid @RequestBody RechargeReq req) {
         return Result.ok(memberService.recharge(id, req));
     }
 
     @PutMapping("/{id}/level")
+    @RequirePermission("member:level:discount:edit")
     public Result<MemberVo> updateLevel(@PathVariable String id, @Valid @RequestBody LevelReq req) {
         return Result.ok(memberService.updateLevel(id, req));
     }
 
     @DeleteMapping("/{id}")
+    @RequirePermission("member:info:delete")
     public Result<Void> delete(@PathVariable String id) {
         memberService.delete(id);
         return Result.ok();

@@ -1,8 +1,7 @@
 package com.qinghe.paycloud.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.qinghe.paycloud.auth.CurrentUser;
-import com.qinghe.paycloud.common.Access;
+import com.qinghe.paycloud.auth.AuthContext;
 import com.qinghe.paycloud.common.AuditService;
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.TimeUtil;
@@ -16,10 +15,10 @@ import com.qinghe.paycloud.dto.StoreDtos.ShiftRecordVo;
 import com.qinghe.paycloud.dto.StoreDtos.ShiftSummaryVo;
 import com.qinghe.paycloud.entity.Shift;
 import com.qinghe.paycloud.entity.StoreOrder;
-import com.qinghe.paycloud.entity.SysUser;
+import com.qinghe.paycloud.entity.StoreStaff;
 import com.qinghe.paycloud.mapper.ShiftMapper;
 import com.qinghe.paycloud.mapper.StoreOrderMapper;
-import com.qinghe.paycloud.mapper.SysUserMapper;
+import com.qinghe.paycloud.mapper.StoreStaffMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,75 +35,71 @@ public class ShiftService {
 
     private final ShiftMapper shiftMapper;
     private final StoreOrderMapper orderMapper;
-    private final SysUserMapper userMapper;
+    private final StoreStaffMapper staffMapper;
     private final OrderAssembler assembler;
     private final AuditService auditService;
 
     public ShiftService(ShiftMapper shiftMapper, StoreOrderMapper orderMapper,
-                        SysUserMapper userMapper, OrderAssembler assembler, AuditService auditService) {
+                        StoreStaffMapper staffMapper, OrderAssembler assembler, AuditService auditService) {
         this.shiftMapper = shiftMapper;
         this.orderMapper = orderMapper;
-        this.userMapper = userMapper;
+        this.staffMapper = staffMapper;
         this.assembler = assembler;
         this.auditService = auditService;
     }
 
-    /** 当前班次 + 实时汇总 + 当班订单明细 */
+    /** 当前班次 + 当班实时汇总 + 当班订单明细 */
     public CurrentShiftVo current() {
-        CurrentUser current = Access.requirePerm("shift:summary:view", "无查看当班汇总权限");
-        Shift active = findOpenShift(current);
+        StoreStaff staff = AuthContext.require();
+        boolean manager = isManager(staff);
+        Shift active = findActiveShift(staff.getStoreId());
         if (active == null) {
             return new CurrentShiftVo(null, new ShiftSummaryVo(0, 0, 0), List.of());
         }
-        SysUser cashier = userMapper.selectById(active.getCashierId());
-        String cashierName = cashier == null ? "未知" : cashier.getRealName();
-        List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
-                .eq(StoreOrder::getTenantId, current.tenantId())
-                .eq(StoreOrder::getShiftId, active.getId())
-                .in(StoreOrder::getStatus, List.of("SUCCESS", "REFUNDED"))
-                .orderByDesc(StoreOrder::getCreatedAt)
-                .orderByDesc(StoreOrder::getId));
+        StoreStaff cashier = staffMapper.selectById(active.getCashierId());
+        String cashierName = cashier == null ? "未知" : cashier.getName();
+        LambdaQueryWrapper<StoreOrder> oq = new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getShiftId, active.getId());
+        if (!manager) oq.eq(StoreOrder::getCashierId, staff.getId()); // 店员只看自己收银的订单
+        oq.orderByDesc(StoreOrder::getCreatedAt).orderByDesc(StoreOrder::getId);
+        List<StoreOrder> orders = orderMapper.selectList(oq);
         long received = 0;
         long refund = 0;
         for (StoreOrder o : orders) {
             if ("SUCCESS".equals(o.getStatus())) {
-                received += o.getPaidAmount();
+                received += o.getAmount();
             } else if ("REFUNDED".equals(o.getStatus())) {
-                refund += o.getPaidAmount();
+                refund += o.getAmount();
             }
         }
         List<OrderVo> vos = assembler.toVos(orders);
         ShiftInfoVo info = new ShiftInfoVo(active.getId(), active.getCashierId(), cashierName,
-                TimeUtil.fmt(active.getStartAt()), orders.size());
+                TimeUtil.fmt(active.getStartedAt()), orders.size());
         return new CurrentShiftVo(info, new ShiftSummaryVo(orders.size(), received, refund), vos);
     }
 
-    /** 交班记录（CLOSED，读取交班快照） */
+    /** 交班记录（历史已关闭班次，按发班快照展示） */
     public List<ShiftRecordVo> history() {
-        CurrentUser current = Access.requirePerm("shift:summary:view", "无查看交班记录权限");
-        List<Shift> shifts = shiftMapper.selectList(new LambdaQueryWrapper<Shift>()
-                .eq(Shift::getTenantId, current.tenantId())
-                .eq(Shift::getStoreId, current.storeId())
-                .eq(Shift::getStatus, "CLOSED")
-                .orderByDesc(Shift::getConfirmedAt)
-                .orderByDesc(Shift::getStartAt));
+        StoreStaff staff = AuthContext.require();
+        LambdaQueryWrapper<Shift> sq = new LambdaQueryWrapper<Shift>()
+                .eq(Shift::getStoreId, staff.getStoreId())
+                .eq(Shift::getStatus, "CLOSED");
+        if (!isManager(staff)) sq.eq(Shift::getCashierId, staff.getId()); // 店员只看自己当班的交班记录
+        sq.orderByDesc(Shift::getConfirmedAt).orderByDesc(Shift::getStartedAt);
+        List<Shift> shifts = shiftMapper.selectList(sq);
         if (shifts.isEmpty()) {
             return List.of();
         }
         Map<String, String> names = new HashMap<>();
-        List<String> userIds = shifts.stream()
-                .flatMap(s -> java.util.stream.Stream.of(s.getCashierId(), s.getConfirmedBy()))
-                .filter(id -> id != null && !id.isBlank()).distinct().toList();
-        if (!userIds.isEmpty()) {
-            for (SysUser u : userMapper.selectBatchIds(userIds)) {
-                names.put(u.getId(), u.getRealName());
-            }
+        for (StoreStaff s : staffMapper.selectList(new LambdaQueryWrapper<StoreStaff>()
+                .eq(StoreStaff::getStoreId, staff.getStoreId()))) {
+            names.put(s.getId(), s.getName());
         }
         List<ShiftRecordVo> result = new ArrayList<>();
         for (Shift sh : shifts) {
             result.add(new ShiftRecordVo(
                     sh.getId(),
-                    sh.getStartAt() == null ? "" : TimeUtil.fmtDate(sh.getStartAt().toLocalDate()),
+                    sh.getStartedAt() == null ? "" : TimeUtil.fmtDate(sh.getStartedAt().toLocalDate()),
                     names.getOrDefault(sh.getCashierId(), "未知"),
                     sh.getOrderCount() == null ? 0 : sh.getOrderCount(),
                     sh.getReceivedAmount() == null ? 0 : sh.getReceivedAmount(),
@@ -120,37 +115,38 @@ public class ShiftService {
 
     /** 日结明细：按天汇总各支付方式的已支付订单笔数/金额（退款单列） */
     public List<DailySummaryVo> dailySummary() {
-        CurrentUser current = Access.requirePerm("shift:summary:view", "无查看日结明细权限");
-        List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
-                .eq(StoreOrder::getTenantId, current.tenantId())
-                .eq(StoreOrder::getStoreId, current.storeId())
-                .orderByDesc(StoreOrder::getCreatedAt));
+        StoreStaff staff = AuthContext.require();
+        LambdaQueryWrapper<StoreOrder> dq = new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getStoreId, staff.getStoreId());
+        if (!isManager(staff)) dq.eq(StoreOrder::getCashierId, staff.getId()); // 店员日结只统计自己收银的订单
+        dq.orderByDesc(StoreOrder::getCreatedAt);
+        List<StoreOrder> orders = orderMapper.selectList(dq);
         Map<LocalDate, DayAcc> days = new TreeMap<>((a, b) -> b.compareTo(a));
         for (StoreOrder o : orders) {
             LocalDate date = o.getCreatedAt().toLocalDate();
             DayAcc acc = days.computeIfAbsent(date, k -> new DayAcc());
             if ("SUCCESS".equals(o.getStatus())) {
                 acc.totalCount++;
-                acc.totalAmount += o.getPaidAmount();
+                acc.totalAmount += o.getAmount();
                 switch (o.getPayMethod()) {
                     case "SCAN" -> {
                         acc.scan.count++;
-                        acc.scan.amount += o.getPaidAmount();
+                        acc.scan.amount += o.getAmount();
                     }
                     case "CARD" -> {
                         acc.card.count++;
-                        acc.card.amount += o.getPaidAmount();
+                        acc.card.amount += o.getAmount();
                     }
                     case "BALANCE" -> {
                         acc.balance.count++;
-                        acc.balance.amount += o.getPaidAmount();
+                        acc.balance.amount += o.getAmount();
                     }
                     default -> {
                     }
                 }
-            } else if ("REFUNDED".equals(o.getStatus())) {
+            } else {
                 acc.refundCount++;
-                acc.refundAmount += o.getPaidAmount();
+                acc.refundAmount += o.getAmount();
             }
         }
         List<DailySummaryVo> result = new ArrayList<>();
@@ -167,67 +163,68 @@ public class ShiftService {
         return result;
     }
 
-    /** 确认交班：当班收银员本人（店员持 shift:close:confirm，店长只读）；写交班快照、状态 CLOSED */
+    /** 确认交班：仅当班收银员本人；写快照、清空当班（不再自动开新班） */
     @Transactional
     public ShiftRecordVo confirm(String shiftId, ConfirmShiftReq req) {
-        CurrentUser current = Access.requirePerm("shift:close:confirm", "仅当班收银员本人可确认交班");
-        // 先锁班次再汇总订单，避免交班快照落库后仍有收款把该班次改成已支付
-        Shift shift = shiftMapper.selectByIdForUpdate(shiftId);
-        if (shift == null || !current.tenantId().equals(shift.getTenantId())
-                || !current.storeId().equals(shift.getStoreId())) {
+        StoreStaff staff = AuthContext.require();
+        Shift shift = shiftMapper.selectById(shiftId);
+        if (shift == null || !staff.getStoreId().equals(shift.getStoreId())) {
             throw new BizException(30020, "当前没有进行中的班次");
         }
         if (!"OPEN".equals(shift.getStatus())) {
             throw new BizException(30020, "该班次已交班");
         }
-        if (!current.userId().equals(shift.getCashierId())) {
+        if (!staff.getId().equals(shift.getCashierId())) {
             throw new BizException(20003, "仅当班收银员本人可确认交班");
         }
         long counted = req.countedAmount();
         List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
-                .eq(StoreOrder::getTenantId, current.tenantId())
                 .eq(StoreOrder::getShiftId, shift.getId()));
         long received = 0;
         long refund = 0;
         for (StoreOrder o : orders) {
             if ("SUCCESS".equals(o.getStatus())) {
-                received += o.getPaidAmount();
+                received += o.getAmount();
             } else if ("REFUNDED".equals(o.getStatus())) {
-                refund += o.getPaidAmount();
+                refund += o.getAmount();
             }
         }
         long net = received - refund;
         long difference = counted - net;
         LocalDateTime now = LocalDateTime.now();
         shift.setStatus("CLOSED");
-        shift.setEndAt(now);
+        shift.setEndedAt(now);
         shift.setOrderCount(orders.size());
         shift.setReceivedAmount(received);
         shift.setRefundAmount(refund);
         shift.setCountedAmount(counted);
         shift.setDifferenceAmount(difference);
-        shift.setConfirmedBy(current.userId());
+        shift.setConfirmedBy(staff.getId());
         shift.setConfirmedAt(now);
         shiftMapper.updateById(shift);
         auditService.record("SHIFT_CLOSE", "shift", shift.getId(),
                 Map.of("counted", counted, "difference", difference, "orders", orders.size()));
 
-        SysUser cashier = userMapper.selectById(shift.getCashierId());
+        StoreStaff cashier = staffMapper.selectById(shift.getCashierId());
         return new ShiftRecordVo(
                 shift.getId(),
-                shift.getStartAt() == null ? "" : TimeUtil.fmtDate(shift.getStartAt().toLocalDate()),
-                cashier == null ? "未知" : cashier.getRealName(),
+                shift.getStartedAt() == null ? "" : TimeUtil.fmtDate(shift.getStartedAt().toLocalDate()),
+                cashier == null ? "未知" : cashier.getName(),
                 orders.size(), received, refund, counted, difference,
-                current.realName(), TimeUtil.fmt(now)
+                staff.getName(), TimeUtil.fmt(now)
         );
     }
 
-    private Shift findOpenShift(CurrentUser current) {
+    /** 店长判定（角色表真源，与 RBAC 一致） */
+    private boolean isManager(StoreStaff staff) {
+        return staff.getRoleCodes() != null && staff.getRoleCodes().contains("STORE_MANAGER");
+    }
+
+    public Shift findActiveShift(String storeId) {
         return shiftMapper.selectOne(new LambdaQueryWrapper<Shift>()
-                .eq(Shift::getTenantId, current.tenantId())
-                .eq(Shift::getStoreId, current.storeId())
+                .eq(Shift::getStoreId, storeId)
                 .eq(Shift::getStatus, "OPEN")
-                .orderByDesc(Shift::getStartAt)
+                .orderByDesc(Shift::getStartedAt)
                 .last("limit 1"));
     }
 

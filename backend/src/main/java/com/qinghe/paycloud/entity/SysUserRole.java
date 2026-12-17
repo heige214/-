@@ -1,23 +1,23 @@
 package com.qinghe.paycloud.entity;
-
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
-
-import java.time.LocalDateTime;
-
 @Data
 @TableName("sys_user_role")
 public class SysUserRole {
-
     @TableId(type = IdType.INPUT)
     private String id;
+    @TableField("tenant_id")
     private String tenantId;
+    @TableField("user_id")
     private String userId;
+    @TableField("role_id")
     private String roleId;
+    @TableField("scope_type")
     private String scopeType;
+    @TableField("scope_ids")
     private String scopeIds;
+    @TableField("granted_by")
     private String grantedBy;
-    private LocalDateTime grantedAt;
+    @TableField("granted_at")
+    private java.time.LocalDateTime grantedAt;
 }

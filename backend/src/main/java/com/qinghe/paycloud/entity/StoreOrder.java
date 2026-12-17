@@ -1,35 +1,42 @@
 package com.qinghe.paycloud.entity;
-
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
-
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Data
 @TableName("orders")
 public class StoreOrder {
-
     @TableId(type = IdType.INPUT)
     private String id;
+    @TableField("tenant_id")
     private String tenantId;
-    private String orderNo;
-    private String tradeNo;
+    @TableField("store_id")
     private String storeId;
-    private String channelId;
-    private String payMethod;
-    private String itemSummary;
-    private Long originalAmount;
-    private Long discountAmount;
-    private Long receivableAmount;
-    private Long feeAmount;
-    private Long paidAmount;
-    private String status;
-    private String memberId;
-    private String memberLevelName;
-    private Integer memberDiscountRate;
-    private String cashierId;
+    @TableField("order_no")
+    private String orderNo;
+    @TableField("shift_id")
     private String shiftId;
-    private LocalDateTime createdAt;
+    @TableField("member_id")
+    private String memberId;
+    @TableField("original_amount")
+    private Long subtotal;
+    @TableField("discount_amount")
+    private Long discount;
+    @TableField("paid_amount")
+    private Long amount;
+    @TableField("pay_method")
+    private String payMethod;
+    private String status;
+    @TableField(exist = false)
+    private LocalDateTime refundAt;
+    @TableField(exist = false)
+    private String refundBy;
+    @TableField(exist = false)
+    private String refundReason;
+    @TableField("created_at")
+    private java.time.LocalDateTime createdAt;
+    @TableField("cashier_id")
+    private String cashierId;
 }

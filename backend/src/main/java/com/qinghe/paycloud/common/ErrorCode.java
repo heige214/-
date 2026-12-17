@@ -14,7 +14,13 @@ public final class ErrorCode {
     /** 未登录 / 令牌失效 */
     public static final int UNAUTHORIZED = 20001;
     /** 无该功能权限 / 端不匹配 */
+    public static final int NO_PERMISSION = 20002;
+    /** 无该功能权限 / 端不匹配 */
     public static final int FORBIDDEN = 20003;
+    /** 端不匹配（X-Portal 与角色集不符） */
+    public static final int PORTAL_MISMATCH = 20003;
+    /** 超出数据范围 / 跨租户 */
+    public static final int OUT_OF_SCOPE = 20004;
     /** 账号或密码错误 */
     public static final int LOGIN_FAILED = 20010;
     /** 账号已停用 */

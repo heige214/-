@@ -1,5 +1,6 @@
 package com.qinghe.paycloud.web;
 
+import com.qinghe.paycloud.auth.RequirePermission;
 import com.qinghe.paycloud.common.Result;
 import com.qinghe.paycloud.dto.StoreDtos.ShiftInfoVo;
 import com.qinghe.paycloud.dto.StoreDtos.StaffStatusReq;
@@ -28,22 +29,26 @@ public class StaffController {
     }
 
     @GetMapping
+    @RequirePermission("staff:account:list")
     public Result<List<StaffVo>> list() {
         return Result.ok(staffService.list());
     }
 
     /** 店长开通店员账号（门店终端的「注册」入口） */
     @PostMapping("/register")
+    @RequirePermission("staff:account:create")
     public Result<StaffVo> registerClerk(@Valid @RequestBody StaffRegisterRequest request) {
         return Result.ok(staffService.registerClerk(request));
     }
 
     @PatchMapping("/{id}/status")
+    @RequirePermission("staff:account:disable")
     public Result<StaffVo> updateStatus(@PathVariable String id, @RequestBody StaffStatusReq req) {
         return Result.ok(staffService.updateStatus(id, req));
     }
 
     @PostMapping("/{id}/on-duty")
+    @RequirePermission("staff:duty:assign")
     public Result<ShiftInfoVo> setOnDuty(@PathVariable String id) {
         return Result.ok(staffService.setOnDuty(id));
     }

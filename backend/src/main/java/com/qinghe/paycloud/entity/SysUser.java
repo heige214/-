@@ -1,27 +1,26 @@
 package com.qinghe.paycloud.entity;
-
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
-
-import java.time.LocalDateTime;
-
 @Data
 @TableName("sys_user")
 public class SysUser {
-
     @TableId(type = IdType.INPUT)
     private String id;
+    @TableField("tenant_id")
     private String tenantId;
     private String username;
+    @TableField("password_hash")
     private String passwordHash;
+    @TableField("real_name")
     private String realName;
     private String phone;
+    @TableField("store_id")
     private String storeId;
     private Integer status;
+    @TableField("perm_version")
     private Integer permVersion;
-    private LocalDateTime lastLoginAt;
-    private String createdBy;
-    private LocalDateTime createdAt;
+    @TableField("last_login_at")
+    private java.time.LocalDateTime lastLoginAt;
+    @TableField("created_at")
+    private java.time.LocalDateTime createdAt;
 }

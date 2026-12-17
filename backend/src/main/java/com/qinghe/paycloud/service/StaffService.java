@@ -1,9 +1,7 @@
 package com.qinghe.paycloud.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.qinghe.paycloud.auth.CurrentUser;
-import com.qinghe.paycloud.common.Access;
+import com.qinghe.paycloud.auth.AuthContext;
 import com.qinghe.paycloud.common.AuditService;
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.ErrorCode;
@@ -12,12 +10,10 @@ import com.qinghe.paycloud.dto.StoreDtos.ShiftInfoVo;
 import com.qinghe.paycloud.dto.StoreDtos.StaffStatusReq;
 import com.qinghe.paycloud.dto.StoreDtos.StaffVo;
 import com.qinghe.paycloud.entity.Shift;
-import com.qinghe.paycloud.entity.StoreMember;
-import com.qinghe.paycloud.entity.SysUser;
+import com.qinghe.paycloud.entity.StoreStaff;
 import com.qinghe.paycloud.entity.SysUserRole;
 import com.qinghe.paycloud.mapper.ShiftMapper;
-import com.qinghe.paycloud.mapper.StoreMemberMapper;
-import com.qinghe.paycloud.mapper.SysUserMapper;
+import com.qinghe.paycloud.mapper.StoreStaffMapper;
 import com.qinghe.paycloud.mapper.SysUserRoleMapper;
 import com.qinghe.paycloud.staff.dto.StaffRegisterRequest;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -26,223 +22,168 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.Map;
 
 /**
- * 本店店员：sys_user + store_members + sys_user_role 三表同事务维护；在岗状态由当前 OPEN 班次推导。
+ * 本店店员：查看、店长开通账号（门店终端「注册」入口）、启停、设为当班并开启新班次。
  */
 @Service
 public class StaffService {
 
     public static final String DEFAULT_PASSWORD = "123456";
 
-    private final SysUserMapper userMapper;
-    private final StoreMemberMapper memberMapper;
-    private final SysUserRoleMapper userRoleMapper;
+    private final StoreStaffMapper staffMapper;
     private final ShiftMapper shiftMapper;
+    private final SysUserRoleMapper userRoleMapper;
     private final AuditService auditService;
-    private final ObjectMapper objectMapper;
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
-    public StaffService(SysUserMapper userMapper, StoreMemberMapper memberMapper,
-                        SysUserRoleMapper userRoleMapper, ShiftMapper shiftMapper,
-                        AuditService auditService, ObjectMapper objectMapper) {
-        this.userMapper = userMapper;
-        this.memberMapper = memberMapper;
-        this.userRoleMapper = userRoleMapper;
+    public StaffService(StoreStaffMapper staffMapper, ShiftMapper shiftMapper, SysUserRoleMapper userRoleMapper, AuditService auditService) {
+        this.staffMapper = staffMapper;
         this.shiftMapper = shiftMapper;
+        this.userRoleMapper = userRoleMapper;
         this.auditService = auditService;
-        this.objectMapper = objectMapper;
     }
 
-    /** 有 staff:account:list 看全店；否则只看自己 */
+    /** 店长与店员都可看本店全量名单（本店范围）；店员视图手机号脱敏，写操作由权限点强制拦截 */
     public List<StaffVo> list() {
-        CurrentUser current = Access.require();
-        Shift active = findOpenShift(current);
+        StoreStaff current = AuthContext.require();
+        Shift active = findActiveShift(current.getStoreId());
         String onDutyId = active == null ? null : active.getCashierId();
-        if (!current.hasPermission("staff:account:list")) {
-            return List.of(toVo(current.user(), current.membership(), current.userId().equals(onDutyId)));
-        }
-        List<StoreMember> members = memberMapper.selectList(new LambdaQueryWrapper<StoreMember>()
-                .eq(StoreMember::getTenantId, current.tenantId())
-                .eq(StoreMember::getStoreId, current.storeId()));
-        if (members.isEmpty()) {
-            return List.of();
-        }
-        List<String> userIds = members.stream().map(StoreMember::getUserId).toList();
-        Map<String, SysUser> userMap = new HashMap<>();
-        for (SysUser u : userMapper.selectBatchIds(userIds)) {
-            userMap.put(u.getId(), u);
-        }
-        List<StaffVo> result = new ArrayList<>();
-        members.stream()
-                .sorted(Comparator.comparing(StoreMember::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder())))
-                .forEach(m -> {
-                    SysUser u = userMap.get(m.getUserId());
-                    if (u != null) {
-                        result.add(toVo(u, m, u.getId().equals(onDutyId)));
-                    }
-                });
-        return result;
+        Set<String> managerIds = managerUserIds();
+        boolean manager = managerIds.contains(current.getId());
+        LambdaQueryWrapper<StoreStaff> q = new LambdaQueryWrapper<StoreStaff>()
+                .eq(StoreStaff::getStoreId, current.getStoreId())
+                .orderByAsc(StoreStaff::getCreatedAt)
+                .orderByAsc(StoreStaff::getId);
+        if (!manager) q.eq(StoreStaff::getStatus, 1); // 店员只读视图不展示已停用账号
+        List<StoreStaff> staff = staffMapper.selectList(q);
+        return staff.stream().map(s -> toVo(s, s.getId().equals(onDutyId), manager, managerIds.contains(s.getId()))).toList();
     }
 
-    /** 店长开通店员账号（门店终端「注册」入口） */
+    /** 从 sys_user_role 取 STORE_MANAGER 用户集合（v1.3 角色真源） */
+    private Set<String> managerUserIds() {
+        return userRoleMapper.selectList(new LambdaQueryWrapper<SysUserRole>()
+                        .eq(SysUserRole::getRoleId, "STORE_MANAGER"))
+                .stream().map(SysUserRole::getUserId).collect(Collectors.toSet());
+    }
+
+    /** 手机号脱敏：保留前3后4，中间打码 */
+    static String maskPhone(String phone) {
+        if (phone == null || phone.length() < 7) return phone;
+        return phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4);
+    }
+
     @Transactional
     public StaffVo registerClerk(StaffRegisterRequest request) {
-        CurrentUser current = Access.requirePerm("staff:account:create", "仅店长可开通店员账号");
+        StoreStaff current = AuthContext.require();
+        AuditService.requireManager(current, "仅店长可开通店员账号");
         String name = request.name().trim();
         String phone = request.phone().trim();
-        Long exists = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getTenantId, current.tenantId())
-                .and(w -> w.eq(SysUser::getUsername, phone).or().eq(SysUser::getPhone, phone)));
+        Long exists = staffMapper.selectCount(new LambdaQueryWrapper<StoreStaff>().eq(StoreStaff::getPhone, phone));
         if (exists != null && exists > 0) {
             throw new BizException(ErrorCode.PHONE_EXISTS, "该手机号已存在");
         }
-        LocalDateTime now = LocalDateTime.now();
-        SysUser user = new SysUser();
-        user.setId(TimeUtil.newId("st"));
-        user.setTenantId(current.tenantId());
-        user.setUsername(phone);
-        user.setPasswordHash(passwordEncoder.encode(DEFAULT_PASSWORD));
-        user.setRealName(name);
-        user.setPhone(phone);
-        user.setStoreId(current.storeId());
-        user.setStatus(1);
-        user.setPermVersion(1);
-        user.setCreatedBy(current.userId());
-        user.setCreatedAt(now);
-        userMapper.insert(user);
-
-        StoreMember membership = new StoreMember();
-        membership.setId(TimeUtil.newId("sm"));
-        membership.setTenantId(current.tenantId());
-        membership.setStoreId(current.storeId());
-        membership.setUserId(user.getId());
-        membership.setInStoreRole("CLERK");
-        membership.setCreatedAt(now);
-        memberMapper.insert(membership);
-
-        SysUserRole userRole = new SysUserRole();
-        userRole.setId(TimeUtil.newId("ur"));
-        userRole.setTenantId(current.tenantId());
-        userRole.setUserId(user.getId());
-        userRole.setRoleId("STORE_CLERK");
-        userRole.setScopeType("STORE");
-        try {
-            userRole.setScopeIds(objectMapper.writeValueAsString(List.of(current.storeId())));
-        } catch (Exception e) {
-            userRole.setScopeIds("[\"" + current.storeId() + "\"]");
-        }
-        userRole.setGrantedBy(current.userId());
-        userRole.setGrantedAt(now);
-        userRoleMapper.insert(userRole);
-
-        auditService.record("STAFF_CREATE", "staff", user.getId(), Map.of("name", name, "phone", phone, "role", "CLERK"));
-        return toVo(user, membership, false);
+        StoreStaff staff = new StoreStaff();
+        staff.setId(TimeUtil.newId("st"));
+        staff.setStoreId(current.getStoreId());
+        staff.setName(name);
+        staff.setPhone(phone);
+        staff.setPasswordHash(passwordEncoder.encode(DEFAULT_PASSWORD));
+        staff.setRole("clerk");
+        staff.setShiftName("早班");
+        staff.setStatus(1);
+        staff.setCreatedAt(LocalDateTime.now());
+        staffMapper.insert(staff);
+        auditService.record("STAFF_CREATE", "staff", staff.getId(), Map.of("name", name, "phone", phone, "role", "clerk"));
+        return toVo(staff, false);
     }
 
     @Transactional
     public StaffVo updateStatus(String id, StaffStatusReq req) {
-        boolean active = req == null || !Boolean.FALSE.equals(req.active());
-        CurrentUser current = Access.requirePerm(active ? "staff:account:update" : "staff:account:disable",
-                active ? "仅店长可启用店员" : "仅店长可停用店员");
-        SysUser target = requireStaffUser(current, id);
-        StoreMember membership = requireMembership(current, target);
-        if ("MANAGER".equalsIgnoreCase(membership.getInStoreRole())) {
+        StoreStaff current = AuthContext.require();
+        AuditService.requireManager(current, "仅店长可启用或停用店员");
+        StoreStaff target = requireStaff(current.getStoreId(), id);
+        if ("manager".equals(target.getRole())) {
             throw new BizException(ErrorCode.FORBIDDEN, "店长账号由组织与系统管理");
         }
+        boolean active = req == null || !Boolean.FALSE.equals(req.active());
         if (!active) {
-            Shift shift = findOpenShift(current);
+            Shift shift = findActiveShift(current.getStoreId());
             if (shift != null && target.getId().equals(shift.getCashierId())) {
                 throw new BizException(30024, "当班收银员不可停用，请先完成交班");
             }
         }
         target.setStatus(active ? 1 : 0);
-        userMapper.updateById(target);
+        staffMapper.updateById(target);
         auditService.record(active ? "STAFF_ENABLE" : "STAFF_DISABLE", "staff", target.getId(),
-                Map.of("name", target.getRealName()));
-        Shift shift = findOpenShift(current);
-        return toVo(target, membership, shift != null && target.getId().equals(shift.getCashierId()));
+                Map.of("name", target.getName()));
+        Shift shift = findActiveShift(current.getStoreId());
+        return toVo(target, shift != null && target.getId().equals(shift.getCashierId()));
     }
 
-    /** 设为当班收银员并开启新班次（须当前无 OPEN 班次） */
+    /** 设为当班收银员并开启新班次：已有进行中的班次时禁止换人 */
     @Transactional
     public ShiftInfoVo setOnDuty(String id) {
-        CurrentUser current = Access.requirePerm("staff:duty:assign", "仅店长可设置当班收银员");
-        SysUser target = requireStaffUser(current, id);
-        StoreMember membership = requireMembership(current, target);
+        StoreStaff current = AuthContext.require();
+        AuditService.requireManager(current, "仅店长可设置当班收银员");
+        StoreStaff target = requireStaff(current.getStoreId(), id);
         if (target.getStatus() == null || target.getStatus() != 1) {
             throw new BizException(30025, "该店员不可当班");
         }
-        // 店长也可以被设为当班收银员（单店人手紧张时店长顶班）；当班后即可收银并确认自己的班次
-        Shift active = findOpenShift(current);
+        Shift active = findActiveShift(current.getStoreId());
         if (active != null) {
             if (target.getId().equals(active.getCashierId())) {
-                throw new BizException(30022, target.getRealName() + " 已是当班收银员");
+                throw new BizException(30022, target.getName() + " 已是当班收银员");
             }
-            SysUser oldCashier = userMapper.selectById(active.getCashierId());
-            String oldName = oldCashier == null ? "当前收银员" : oldCashier.getRealName();
+            StoreStaff oldCashier = staffMapper.selectById(active.getCashierId());
+            String oldName = oldCashier == null ? "当前收银员" : oldCashier.getName();
             throw new BizException(30023, "当前班次（" + oldName + "）尚未交班，请先由本人确认交班后再指定新当班收银员");
         }
         LocalDateTime now = LocalDateTime.now();
         Shift shift = new Shift();
         shift.setId(TimeUtil.newId("sh"));
-        shift.setTenantId(current.tenantId());
-        shift.setStoreId(current.storeId());
+        shift.setStoreId(current.getStoreId());
         shift.setCashierId(target.getId());
-        shift.setStartAt(now);
+        shift.setStartedAt(now);
         shift.setStatus("OPEN");
         shift.setOrderCount(0);
         shift.setReceivedAmount(0L);
         shift.setRefundAmount(0L);
-        shift.setCreatedAt(now);
         shiftMapper.insert(shift);
-        auditService.record("STAFF_SET_ON_DUTY", "staff", target.getId(), Map.of("name", target.getRealName()));
-        return new ShiftInfoVo(shift.getId(), target.getId(), target.getRealName(), TimeUtil.fmt(now), 0);
+        auditService.record("STAFF_SET_ON_DUTY", "staff", target.getId(), Map.of("name", target.getName()));
+        return new ShiftInfoVo(shift.getId(), target.getId(), target.getName(), TimeUtil.fmt(now), 0);
     }
 
-    private SysUser requireStaffUser(CurrentUser current, String id) {
-        SysUser user = userMapper.selectById(id);
-        if (user == null || !current.tenantId().equals(user.getTenantId())) {
+    private StoreStaff requireStaff(String storeId, String id) {
+        StoreStaff staff = staffMapper.selectById(id);
+        if (staff == null || !storeId.equals(staff.getStoreId())) {
             throw new BizException(30026, "店员不存在");
         }
-        return user;
+        return staff;
     }
 
-    private StoreMember requireMembership(CurrentUser current, SysUser user) {
-        StoreMember membership = memberMapper.selectOne(new LambdaQueryWrapper<StoreMember>()
-                .eq(StoreMember::getTenantId, current.tenantId())
-                .eq(StoreMember::getStoreId, current.storeId())
-                .eq(StoreMember::getUserId, user.getId())
-                .last("limit 1"));
-        if (membership == null) {
-            throw new BizException(30026, "店员不存在");
-        }
-        return membership;
-    }
-
-    private Shift findOpenShift(CurrentUser current) {
+    private Shift findActiveShift(String storeId) {
         return shiftMapper.selectOne(new LambdaQueryWrapper<Shift>()
-                .eq(Shift::getTenantId, current.tenantId())
-                .eq(Shift::getStoreId, current.storeId())
+                .eq(Shift::getStoreId, storeId)
                 .eq(Shift::getStatus, "OPEN")
-                .orderByDesc(Shift::getStartAt)
+                .orderByDesc(Shift::getStartedAt)
                 .last("limit 1"));
     }
 
-    private StaffVo toVo(SysUser u, StoreMember m, boolean onDuty) {
+    private StaffVo toVo(StoreStaff s, boolean onDuty) { return toVo(s, onDuty, true, "manager".equals(s.getRole())); }
+
+    private StaffVo toVo(StoreStaff s, boolean onDuty, boolean viewerManager, boolean isManager) {
         return new StaffVo(
-                u.getId(), u.getRealName(),
-                u.getPhone() != null ? u.getPhone() : u.getUsername(),
-                "MANAGER".equalsIgnoreCase(m.getInStoreRole()) ? "manager" : "clerk",
-                (u.getStatus() != null && u.getStatus() == 1) ? "active" : "disabled",
+                s.getId(), s.getName(), viewerManager ? s.getPhone() : maskPhone(s.getPhone()),
+                isManager ? "manager" : "clerk",
+                (s.getStatus() != null && s.getStatus() == 1) ? "active" : "disabled",
                 onDuty,
-                "—",
-                TimeUtil.fmt(u.getCreatedAt())
+                s.getShiftName(),
+                TimeUtil.fmt(s.getCreatedAt())
         );
     }
 }

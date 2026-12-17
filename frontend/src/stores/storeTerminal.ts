@@ -43,11 +43,6 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
   const shiftSummary = ref({ orders: 0, received: 0, refund: 0 })
   const dailySummaries = ref<DailySummary[]>([])
   const loading = ref(false)
-  /**
-   * 登录代次。reset() 递增后，已经发出的 refreshAll / refreshShift 在写回前发现代次变化就丢弃结果，
-   * 避免上一个账号的响应在退出或下一次登录之后覆盖当前门店数据。
-   */
-  let dataEpoch = 0
 
   /** 当前登录店员的业务身份，默认按店员处理（最小权限） */
   const level = computed(() => getSession()?.staffLevel ?? 'clerk')
@@ -58,33 +53,12 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
   )
   const currentStaff = computed(() => staff.value.find((s) => s.id === getSession()?.staffId))
 
-  /** 清空门店数据：退出登录/切换账号时调用，避免上一个账号的当班、权限、列表状态残留 */
-  function reset(): void {
-    dataEpoch += 1
-    products.value = []
-    soldOut.value = false
-    orders.value = []
-    members.value = []
-    memberLogs.value = []
-    staff.value = []
-    devices.value = []
-    shifts.value = []
-    currentShift.value = { cashierId: '', cashierName: '未开班', startedAt: '', orderCount: 0 }
-    activeShiftId.value = ''
-    shiftOrders.value = []
-    shiftSummary.value = { orders: 0, received: 0, refund: 0 }
-    dailySummaries.value = []
-    loading.value = false
-  }
-
   async function refreshShift(): Promise<void> {
-    const epoch = dataEpoch
     const [cur, hist, daily] = await Promise.all([
       storeApi.currentShift(),
       storeApi.shifts(),
       storeApi.dailySummary(),
     ])
-    if (epoch !== dataEpoch) return
     if (cur.shift) {
       currentShift.value = { ...cur.shift, orderCount: cur.summary.orders }
       activeShiftId.value = cur.shift.id ?? ''
@@ -102,7 +76,6 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
 
   /** 拉取门店终端全部真实数据（门店流水仅店长可拉取） */
   async function refreshAll(): Promise<void> {
-    const epoch = dataEpoch
     loading.value = true
     try {
       const [prodRes, mem, stf, dev] = await Promise.all([
@@ -111,19 +84,15 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
         storeApi.staff(),
         storeApi.devices(),
       ])
-      if (epoch !== dataEpoch) return
       products.value = prodRes.products
       soldOut.value = prodRes.soldOut
       members.value = mem
       staff.value = stf
       devices.value = dev
       await refreshShift()
-      if (epoch !== dataEpoch) return
-      const nextOrders = isManager.value ? await storeApi.orders() : []
-      if (epoch !== dataEpoch) return
-      orders.value = nextOrders
+      orders.value = isManager.value ? await storeApi.orders() : []
     } finally {
-      if (epoch === dataEpoch) loading.value = false
+      loading.value = false
     }
   }
 
@@ -174,23 +143,6 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
     }
   }
 
-  /** 模拟支付回调：成功→订单已支付入流水；失败→订单关闭 */
-  async function simulatePay(paymentId: string, success: boolean): Promise<{ ok: boolean; message: string; paid?: boolean; order?: StoreOrder }> {
-    try {
-      const order = await storeApi.simulatePayment(paymentId, success)
-      const paid = order.paymentStatus === 'SUCCESS'
-      const [mem, prod] = await Promise.all([storeApi.members(), storeApi.products()])
-      members.value = mem
-      products.value = prod.products
-      soldOut.value = prod.soldOut
-      await refreshShift()
-      if (isManager.value) orders.value = await storeApi.orders()
-      return { ok: true, message: paid ? '支付成功' : '支付失败', paid, order }
-    } catch (e) {
-      return { ok: false, message: errMsg(e) }
-    }
-  }
-
   async function toggleSoldOut(): Promise<{ ok: boolean; message: string }> {
     try {
       const r = await storeApi.toggleSoldOut()
@@ -204,9 +156,9 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
   // ---------- 本店流水（仅店长） ----------
   async function refundOrder(id: string): Promise<{ ok: boolean; message: string }> {
     try {
-      const result = await storeApi.refundOrder(id)
+      await storeApi.refundOrder(id)
       await refreshAll()
-      return { ok: true, message: result.pendingApproval ? '单笔超过 500 元，已提交退款复核' : '退款成功' }
+      return { ok: true, message: '退款成功' }
     } catch (e) {
       return { ok: false, message: errMsg(e) }
     }
@@ -317,8 +269,8 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
     products, soldOut, orders, members, memberLogs, staff, devices, shifts,
     currentShift, shiftOrders, shiftSummary, dailySummaries, loading,
     level, isManager, isOnDuty, currentStaff,
-    refreshAll, refreshShift, loadMemberLogs, reset,
-    createOrder, simulatePay, addProduct, toggleSoldOut, refundOrder,
+    refreshAll, refreshShift, loadMemberLogs,
+    createOrder, addProduct, toggleSoldOut, refundOrder,
     addMember, rechargeMember, updateMemberLevel, deleteMember,
     confirmShift,
     toggleStaff, setOnDuty,

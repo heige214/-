@@ -1,5 +1,5 @@
 import type { Result } from '@/types'
-import { getToken, setSession } from './session'
+import { getSession, getToken, setSession } from './session'
 
 const BASE_URL = '/api/v1'
 
@@ -19,6 +19,8 @@ interface HttpOptions {
   body?: unknown
   /** 显式指定令牌（登录后拉取 /auth/me 时使用，此时 session 还没落盘） */
   token?: string
+  /** 显式指定端标识（登录时 session 尚未落盘） */
+  portal?: 'ADMIN' | 'STORE'
 }
 
 /**
@@ -30,14 +32,14 @@ export async function http<T>(path: string, options: HttpOptions = {}): Promise<
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
   const token = options.token ?? getToken()
   if (token) headers.Authorization = `Bearer ${token}`
+  const portal = options.portal ?? getSession()?.portal
+  if (portal) headers['X-Portal'] = portal
 
   let res: Response
   try {
     res = await fetch(`${BASE_URL}${path}`, {
       method: options.method ?? 'GET',
       headers,
-      // 禁用浏览器缓存：切换账号后不能复用上一个账号的接口响应
-      cache: 'no-store',
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     })
   } catch {

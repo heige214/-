@@ -1,7 +1,6 @@
 package com.qinghe.paycloud.mapper;
-
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.qinghe.paycloud.entity.SysUser;
-
-public interface SysUserMapper extends BaseMapper<SysUser> {
-}
+import org.apache.ibatis.annotations.Mapper;
+@Mapper
+public interface SysUserMapper extends BaseMapper<SysUser> {}

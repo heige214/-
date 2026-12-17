@@ -1,5 +1,6 @@
 package com.qinghe.paycloud.web;
 
+import com.qinghe.paycloud.auth.RequirePermission;
 import com.qinghe.paycloud.common.Result;
 import com.qinghe.paycloud.dto.StoreDtos.ProductCreateReq;
 import com.qinghe.paycloud.dto.StoreDtos.ProductListVo;
@@ -24,16 +25,19 @@ public class ProductController {
     }
 
     @GetMapping
+    @RequirePermission("product:info:view")
     public Result<ProductListVo> list() {
         return Result.ok(productService.listProducts());
     }
 
     @PostMapping
+    @RequirePermission("product:info:edit")
     public Result<ProductVo> create(@Valid @RequestBody ProductCreateReq req) {
         return Result.ok(productService.createProduct(req));
     }
 
     @PostMapping("/sold-out/toggle")
+    @RequirePermission("product:soldout:toggle")
     public Result<SoldOutVo> toggleSoldOut() {
         return Result.ok(productService.toggleSoldOut());
     }
