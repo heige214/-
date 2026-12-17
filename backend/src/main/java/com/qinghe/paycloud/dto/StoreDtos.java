@@ -66,6 +66,10 @@ public final class StoreDtos {
     public record RefundReq(String reason) {
     }
 
+    /** pendingApproval 为 true 时订单仍是已支付，退款单待 refund:approve 复核 */
+    public record RefundResult(OrderVo order, boolean pendingApproval) {
+    }
+
     // ---------------- 会员 ----------------
     public record MemberVo(String id, String name, String phone, String level, long balance, String createdAt) {
     }

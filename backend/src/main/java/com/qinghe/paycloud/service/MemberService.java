@@ -161,9 +161,11 @@ public class MemberService {
     public void delete(String memberId) {
         CurrentUser current = Access.requirePerm("member:info:delete", "仅店长可删除会员");
         Member member = requireMember(current, memberId);
+        // 只有支付成功或已退款才算购买记录；未支付（PENDING）和支付失败关闭（CLOSED）不阻止删除
         Long orderCount = orderMapper.selectCount(new LambdaQueryWrapper<StoreOrder>()
                 .eq(StoreOrder::getTenantId, current.tenantId())
-                .eq(StoreOrder::getMemberId, member.getId()));
+                .eq(StoreOrder::getMemberId, member.getId())
+                .in(StoreOrder::getStatus, List.of("SUCCESS", "REFUNDED")));
         if (orderCount != null && orderCount > 0) {
             throw new BizException(30003, "该会员有历史订单，不可删除");
         }
