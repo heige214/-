@@ -13,12 +13,22 @@ public class AuditLog {
 
     @TableId(type = IdType.AUTO)
     private Long id;
+    private String tenantId;
     private String storeId;
-    private String staffId;
-    private String staffRole;
+    private String actorId;
+    private String portal;
+    private String roleSnapshot;
+    private String permission;
+    private String resourceType;
+    private String resourceId;
     private String action;
-    private String targetType;
-    private String targetId;
-    private String detail;
+    private String beforeValue;
+    private String afterValue;
+    private Long amount;
+    private String result;
+    private String denyCode;
+    private String ip;
+    private String userAgent;
+    private String traceId;
     private LocalDateTime createdAt;
 }

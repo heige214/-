@@ -42,8 +42,19 @@ public final class StoreDtos {
             long subtotal, long discount, long amount,
             String method, String memberId, String memberName,
             String status, String cashierId, String cashierName,
-            String createdAt, String refundAt, String refundBy
+            String createdAt, String refundAt, String refundBy,
+            String paymentId, String paymentStatus
     ) {
+    }
+
+    public record PaymentVo(
+            String id, String orderId, String payMethod, long amount,
+            String status, String paidAt, String createdAt
+    ) {
+    }
+
+    /** 模拟支付结果：success=false 模拟渠道失败，订单关闭 */
+    public record PaymentSimulateReq(Boolean success) {
     }
 
     public record OrderItemReq(String productId, Integer qty) {

@@ -8,17 +8,19 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 @Data
-@TableName("device")
-public class Device {
+@TableName("payments")
+public class Payment {
 
     @TableId(type = IdType.INPUT)
     private String id;
-    private String storeId;
-    private String name;
-    /** POS / QR / PAD / PRINTER */
-    private String type;
-    private String code;
-    private Integer online;
-    private LocalDateTime lastActive;
+    private String tenantId;
+    private String orderId;
+    private String payMethod;
+    private Long amount;
+    /** PENDING / SUCCESS / FAILED / REFUNDED */
+    private String status;
+    private String channelId;
+    private String idempotencyKey;
+    private LocalDateTime paidAt;
     private LocalDateTime createdAt;
 }

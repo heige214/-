@@ -2,32 +2,31 @@ package com.qinghe.paycloud.auth;
 
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.ErrorCode;
-import com.qinghe.paycloud.entity.StoreStaff;
 
 /**
- * 当前请求的登录员工上下文（由 AuthInterceptor 写入，请求结束清理）。
+ * 当前请求的登录上下文（由 AuthInterceptor 写入，请求结束清理）。
  */
 public final class AuthContext {
 
-    private static final ThreadLocal<StoreStaff> HOLDER = new ThreadLocal<>();
+    private static final ThreadLocal<CurrentUser> HOLDER = new ThreadLocal<>();
 
     private AuthContext() {
     }
 
-    public static void set(StoreStaff staff) {
-        HOLDER.set(staff);
+    public static void set(CurrentUser currentUser) {
+        HOLDER.set(currentUser);
     }
 
-    public static StoreStaff get() {
+    public static CurrentUser get() {
         return HOLDER.get();
     }
 
-    public static StoreStaff require() {
-        StoreStaff staff = HOLDER.get();
-        if (staff == null) {
+    public static CurrentUser require() {
+        CurrentUser currentUser = HOLDER.get();
+        if (currentUser == null) {
             throw new BizException(ErrorCode.UNAUTHORIZED, "未登录或登录已过期");
         }
-        return staff;
+        return currentUser;
     }
 
     public static void clear() {

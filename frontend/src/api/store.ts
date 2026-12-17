@@ -45,6 +45,9 @@ export const storeApi = {
   orders: () => http<StoreOrder[]>('/orders'),
   createOrder: (body: { items: { productId: string; qty: number }[]; method: PayMethod; memberId?: string }) =>
     http<StoreOrder>('/orders', { method: 'POST', body }),
+  /** 模拟支付：success=true 模拟渠道成功，false 模拟失败（订单关闭） */
+  simulatePayment: (paymentId: string, success: boolean) =>
+    http<StoreOrder>(`/payments/${paymentId}/simulate`, { method: 'POST', body: { success } }),
   refundOrder: (id: string) => http<StoreOrder>(`/orders/${id}/refund`, { method: 'POST', body: {} }),
 
   members: () => http<StoreMember[]>('/members'),

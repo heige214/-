@@ -53,6 +53,24 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
   )
   const currentStaff = computed(() => staff.value.find((s) => s.id === getSession()?.staffId))
 
+  /** 清空门店数据：退出登录/切换账号时调用，避免上一个账号的当班、权限、列表状态残留 */
+  function reset(): void {
+    products.value = []
+    soldOut.value = false
+    orders.value = []
+    members.value = []
+    memberLogs.value = []
+    staff.value = []
+    devices.value = []
+    shifts.value = []
+    currentShift.value = { cashierId: '', cashierName: '未开班', startedAt: '', orderCount: 0 }
+    activeShiftId.value = ''
+    shiftOrders.value = []
+    shiftSummary.value = { orders: 0, received: 0, refund: 0 }
+    dailySummaries.value = []
+    loading.value = false
+  }
+
   async function refreshShift(): Promise<void> {
     const [cur, hist, daily] = await Promise.all([
       storeApi.currentShift(),
@@ -138,6 +156,23 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
       await storeApi.createProduct(input)
       products.value = (await storeApi.products()).products
       return { ok: true, message: '商品已添加并上架' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
+  }
+
+  /** 模拟支付回调：成功→订单已支付入流水；失败→订单关闭 */
+  async function simulatePay(paymentId: string, success: boolean): Promise<{ ok: boolean; message: string; paid?: boolean; order?: StoreOrder }> {
+    try {
+      const order = await storeApi.simulatePayment(paymentId, success)
+      const paid = order.paymentStatus === 'SUCCESS'
+      const [mem, prod] = await Promise.all([storeApi.members(), storeApi.products()])
+      members.value = mem
+      products.value = prod.products
+      soldOut.value = prod.soldOut
+      await refreshShift()
+      if (isManager.value) orders.value = await storeApi.orders()
+      return { ok: true, message: paid ? '支付成功' : '支付失败', paid, order }
     } catch (e) {
       return { ok: false, message: errMsg(e) }
     }
@@ -269,8 +304,8 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
     products, soldOut, orders, members, memberLogs, staff, devices, shifts,
     currentShift, shiftOrders, shiftSummary, dailySummaries, loading,
     level, isManager, isOnDuty, currentStaff,
-    refreshAll, refreshShift, loadMemberLogs,
-    createOrder, addProduct, toggleSoldOut, refundOrder,
+    refreshAll, refreshShift, loadMemberLogs, reset,
+    createOrder, simulatePay, addProduct, toggleSoldOut, refundOrder,
     addMember, rechargeMember, updateMemberLevel, deleteMember,
     confirmShift,
     toggleStaff, setOnDuty,

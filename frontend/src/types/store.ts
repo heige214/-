@@ -1,7 +1,7 @@
 /** 门店终端业务模型（金额单位：分） */
 
 export type PayMethod = 'scan' | 'card' | 'balance'
-export type OrderStatus = 'paid' | 'refunded'
+export type OrderStatus = 'pending' | 'paid' | 'refunded' | 'closed'
 export type StaffLevel = 'manager' | 'clerk'
 export type MemberLevel = '普通' | '银卡' | '金卡'
 export type DeviceType = 'POS' | '收款码' | '平板' | '打印机'
@@ -50,6 +50,9 @@ export interface StoreOrder {
   createdAt: string
   refundAt?: string
   refundBy?: string
+  /** 支付单（payments 表）id 与状态：PENDING / SUCCESS / FAILED / REFUNDED */
+  paymentId?: string
+  paymentStatus?: string
 }
 
 /** 本店会员 */

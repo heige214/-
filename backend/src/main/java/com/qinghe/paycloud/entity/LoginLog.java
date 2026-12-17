@@ -8,18 +8,19 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 @Data
-@TableName("login_log")
+@TableName("login_logs")
 public class LoginLog {
 
-    @TableId(type = IdType.AUTO)
-    private Long id;
+    @TableId(type = IdType.INPUT)
+    private String id;
+    private String tenantId;
+    private String userId;
     private String storeId;
-    private String staffId;
-    private String account;
-    /** 1 成功 / 0 失败 */
-    private Integer result;
-    private String failReason;
+    private String username;
+    private String loginMethod;
+    private LocalDateTime loginAt;
     private String ip;
+    private String result;
     private String userAgent;
     private LocalDateTime createdAt;
 }

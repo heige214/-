@@ -41,7 +41,7 @@
       <div class="sv-table-wrap">
         <table class="sv-table">
           <thead>
-            <tr><th>姓名</th><th>手机号（账号）</th><th>身份</th><th>账号状态</th><th>在岗</th><th>班次</th><th>开通日期</th><th>操作</th></tr>
+            <tr><th>姓名</th><th>手机号（账号）</th><th>身份</th><th>账号状态</th><th>在岗</th><th>开通日期</th><th>操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="s in visibleStaff" :key="s.id">
@@ -52,12 +52,11 @@
               <td>
                 <span class="sv-tag" :class="s.onDuty ? 'ok' : ''">{{ s.onDuty ? '在岗' : '休息' }}</span>
               </td>
-              <td>{{ s.shift }}</td>
               <td class="muted num">{{ s.createdAt.slice(0, 10) }}</td>
               <td>
                 <div class="row-actions">
                   <button
-                    v-if="terminal.isManager && s.level !== 'manager' && s.status === 'active'"
+                    v-if="terminal.isManager && s.status === 'active'"
                     class="sv-btn sm"
                     :disabled="!!terminal.currentShift.cashierId"
                     :title="!terminal.currentShift.cashierId ? '设为当班并开启新班次' : s.id === terminal.currentShift.cashierId ? '当前已是当班收银员' : `当前班次（${terminal.currentShift.cashierName}）尚未交班，需先由当班收银员确认交班`"

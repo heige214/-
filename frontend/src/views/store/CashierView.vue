@@ -128,6 +128,34 @@
       </section>
     </div>
 
+    <!-- 模拟支付（不接真实渠道，结果落库） -->
+    <StoreModal v-model="payVisible" title="模拟支付">
+      <template v-if="lastOrder">
+        <div class="pay-sim">
+          <div class="pay-sim-qr" aria-hidden="true"><span>禾</span></div>
+          <div class="pay-sim-info">
+            <div class="pay-sim-label">应收金额</div>
+            <div class="pay-sim-amount">¥{{ fen(lastOrder.amount) }}</div>
+            <dl class="sv-detail" style="grid-template-columns: 72px 1fr; margin: 10px 0 0">
+              <dt>订单号</dt><dd class="mono">{{ lastOrder.orderNo }}</dd>
+              <dt>支付方式</dt><dd>{{ payMethodNames[lastOrder.method] }}</dd>
+              <dt>会员</dt><dd>{{ lastOrder.memberName ?? '散客' }}</dd>
+            </dl>
+          </div>
+        </div>
+        <p class="sv-hint">
+          演示环境不接真实支付渠道：订单已先生成待支付单（payments.PENDING），点击下方按钮模拟渠道回调结果；
+          成功会更新订单为已支付并记入本店流水，失败则关闭订单（可重新发起收款）。
+        </p>
+      </template>
+      <template #footer>
+        <button class="sv-btn" :disabled="paying" @click="onSimulatePay(false)">模拟支付失败</button>
+        <button class="sv-btn primary" :disabled="paying" @click="onSimulatePay(true)">
+          {{ paying ? '支付处理中…' : '模拟支付成功' }}
+        </button>
+      </template>
+    </StoreModal>
+
     <!-- 收款凭证 -->
     <StoreModal v-model="receiptVisible" title="收款凭证">
       <div v-if="lastOrder" class="receipt">
@@ -214,6 +242,9 @@ const payMethod = ref<PayMethod>('scan')
 const receiptVisible = ref(false)
 const stamped = ref(false)
 const lastOrder = ref<StoreOrder | null>(null)
+const payVisible = ref(false)
+const paying = ref(false)
+const pendingPaymentId = ref('')
 
 // 添加商品（店长）
 const presetColors = ['#cfe0c3', '#e2cfb8', '#f2d9a8', '#e8dda6', '#d8d2b0', '#e6dcc8']
@@ -292,6 +323,7 @@ async function onToggleSoldOut() {
 }
 
 async function submitOrder() {
+  if (paying.value) return
   const result = await terminal.createOrder({
     items: cart.value.map((l) => ({ productId: l.product.id, qty: l.qty })),
     method: payMethod.value,
@@ -299,14 +331,36 @@ async function submitOrder() {
   })
   if (!result.ok) { toast(result.message, true); return }
   lastOrder.value = result.order ?? null
-  cart.value = []
-  clearMember()
-  payMethod.value = 'scan'
-  stamped.value = false
-  receiptVisible.value = true
-  await nextTick()
-  setTimeout(() => { stamped.value = true }, 260)
-  toast('收款成功，已记入本店流水')
+  pendingPaymentId.value = result.order?.paymentId ?? ''
+  if (!pendingPaymentId.value) { toast('支付单创建失败，请重试', true); return }
+  payVisible.value = true
+}
+
+async function onSimulatePay(success: boolean) {
+  if (paying.value || !pendingPaymentId.value) return
+  paying.value = true
+  try {
+    const r = await terminal.simulatePay(pendingPaymentId.value, success)
+    if (!r.ok) { toast(r.message, true); return }
+    payVisible.value = false
+    if (r.paid) {
+      if (r.order) lastOrder.value = r.order
+      cart.value = []
+      clearMember()
+      payMethod.value = 'scan'
+      stamped.value = false
+      receiptVisible.value = true
+      await nextTick()
+      setTimeout(() => { stamped.value = true }, 260)
+      toast('支付成功，已记入本店流水')
+    } else {
+      lastOrder.value = null
+      pendingPaymentId.value = ''
+      toast('模拟支付失败，订单已关闭，请重新发起收款', true)
+    }
+  } finally {
+    paying.value = false
+  }
 }
 </script>
 
@@ -415,6 +469,20 @@ async function submitOrder() {
   cursor: pointer; font-family: inherit;
 }
 .pay-btn:disabled { background: var(--line-strong); cursor: not-allowed; }
+.pay-sim { display: flex; gap: 18px; align-items: center; }
+.pay-sim-qr {
+  width: 108px; height: 108px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  border: 1px dashed var(--cinnabar); border-radius: 4px; background:
+    repeating-linear-gradient(45deg, rgba(168, 56, 48, 0.06) 0 6px, transparent 6px 12px);
+}
+.pay-sim-qr span {
+  width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-serif); font-size: 16px; color: #fff; background: var(--cinnabar); border-radius: 3px;
+}
+.pay-sim-info { min-width: 0; }
+.pay-sim-label { font-size: 12px; color: var(--ink-soft); }
+.pay-sim-amount { font-family: var(--font-serif); font-size: 30px; color: var(--cinnabar); line-height: 1.25; }
+.pay-sim-info .mono { word-break: break-all; }
 .color-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .color-dot {
   width: 28px; height: 28px; border-radius: 50%;
