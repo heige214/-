@@ -174,6 +174,7 @@ public class OrderService {
                 : Math.round(subtotal * (1 - levelService.discountRate(member.getLevelId())));
         long amount = subtotal - discount;
 
+        // 储值余额在此仅做预检，实际扣款在 simulatePayment 中加行锁后重新校验
         if ("BALANCE".equals(dbMethod)) {
             if (member == null) {
                 throw new BizException(30015, "会员储值支付需先识别会员");
@@ -248,7 +249,7 @@ public class OrderService {
     @Transactional
     public OrderVo simulatePayment(String paymentId, PaymentSimulateReq req) {
         CurrentUser current = Access.requirePerm("cashier:order:create", "无收银收款权限");
-        Payment payment = paymentMapper.selectById(paymentId);
+        Payment payment = paymentMapper.selectByIdForUpdate(paymentId);
         if (payment == null || !current.tenantId().equals(payment.getTenantId())) {
             throw new BizException(30040, "支付单不存在");
         }
@@ -279,7 +280,8 @@ public class OrderService {
         }
 
         if ("BALANCE".equals(order.getPayMethod())) {
-            Member member = order.getMemberId() == null ? null : memberMapper.selectById(order.getMemberId());
+            // 下单时的余额校验只是预检，同一会员可能有多笔待支付储值单，必须在行锁下重新校验并扣减
+            Member member = order.getMemberId() == null ? null : memberMapper.selectByIdForUpdate(order.getMemberId());
             if (member == null) {
                 throw new BizException(30015, "会员不存在，无法完成储值支付");
             }
@@ -287,9 +289,11 @@ public class OrderService {
                 throw new BizException(30016, "会员储值余额不足");
             }
             long balanceAfter = member.getBalance() - payment.getAmount();
-            member.setBalance(balanceAfter);
-            member.setTotalConsumed((member.getTotalConsumed() == null ? 0 : member.getTotalConsumed()) + payment.getAmount());
-            memberMapper.updateById(member);
+            long totalConsumed = (member.getTotalConsumed() == null ? 0 : member.getTotalConsumed()) + payment.getAmount();
+            memberMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Member>()
+                    .eq(Member::getId, member.getId())
+                    .set(Member::getBalance, balanceAfter)
+                    .set(Member::getTotalConsumed, totalConsumed));
 
             MemberWalletTransaction tx = new MemberWalletTransaction();
             tx.setId(TimeUtil.newId("ml"));
@@ -332,7 +336,7 @@ public class OrderService {
     @Transactional
     public OrderVo refund(String orderId, RefundReq req) {
         CurrentUser current = Access.requirePerm("refund:initiate", "仅店长可操作退款");
-        StoreOrder order = orderMapper.selectById(orderId);
+        StoreOrder order = orderMapper.selectByIdForUpdate(orderId);
         if (order == null || !current.tenantId().equals(order.getTenantId())
                 || !current.storeId().equals(order.getStoreId())) {
             throw new BizException(30018, "订单不存在");
@@ -367,7 +371,7 @@ public class OrderService {
                 "退款完成：" + reason);
 
         if ("BALANCE".equals(order.getPayMethod()) && order.getMemberId() != null) {
-            Member member = memberMapper.selectById(order.getMemberId());
+            Member member = memberMapper.selectByIdForUpdate(order.getMemberId());
             if (member != null) {
                 long balanceAfter = member.getBalance() + order.getPaidAmount();
                 member.setBalance(balanceAfter);
