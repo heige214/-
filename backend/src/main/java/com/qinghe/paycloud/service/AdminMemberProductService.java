@@ -1,6 +1,7 @@
 package com.qinghe.paycloud.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.TimeUtil;
 import com.qinghe.paycloud.dto.AdminMemberProductDtos.MemberItemVo;
@@ -157,27 +158,38 @@ public class AdminMemberProductService {
         int p = normalizePage(page);
         int size = normalizePageSize(pageSize);
 
-        LambdaQueryWrapper<Product> wrapper = new LambdaQueryWrapper<>();
         String kw = trimToNull(keyword);
-        if (kw != null) {
-            wrapper.like(Product::getName, kw);
-        }
         String st = trimToNull(status);
+        String upperStatus = null;
         if (st != null) {
-            String upper = st.toUpperCase();
-            if (!"ON".equals(upper) && !"OFF".equals(upper)) {
+            upperStatus = st.toUpperCase();
+            if (!"ON".equals(upperStatus) && !"OFF".equals(upperStatus)) {
                 throw new BizException(10001, "商品状态仅支持 ON / OFF");
             }
-            wrapper.eq(Product::getStatus, upper);
         }
 
-        Long totalValue = productMapper.selectCount(wrapper);
+        LambdaQueryWrapper<Product> countWrapper = new LambdaQueryWrapper<>();
+        if (kw != null) {
+            countWrapper.like(Product::getName, kw);
+        }
+        if (upperStatus != null) {
+            countWrapper.eq(Product::getStatus, upperStatus);
+        }
+        Long totalValue = productMapper.selectCount(countWrapper);
         long total = totalValue == null ? 0 : totalValue;
 
-        wrapper.orderByAsc(Product::getSortNo).orderByAsc(Product::getId);
-        wrapper.last("LIMIT " + size + " OFFSET " + ((long) (p - 1) * size));
-        // 现有 Product 实体未映射 category 列；只读复用 selectMaps 取全列（不改共享实体）
-        List<Map<String, Object>> rows = productMapper.selectMaps(wrapper);
+        // 现有 Product 实体未映射 category 列；不改共享实体，显式列出列再 selectMaps（租户条件仍由拦截器注入）
+        QueryWrapper<Product> listWrapper = new QueryWrapper<>();
+        if (kw != null) {
+            listWrapper.like("name", kw);
+        }
+        if (upperStatus != null) {
+            listWrapper.eq("status", upperStatus);
+        }
+        listWrapper.select("id", "name", "category", "price", "color", "sort_no", "spec", "image_url", "status", "created_at")
+                .orderByAsc("sort_no").orderByAsc("id")
+                .last("LIMIT " + size + " OFFSET " + ((long) (p - 1) * size));
+        List<Map<String, Object>> rows = productMapper.selectMaps(listWrapper);
 
         List<ProductItemVo> list = new ArrayList<>();
         for (Map<String, Object> row : rows) {
