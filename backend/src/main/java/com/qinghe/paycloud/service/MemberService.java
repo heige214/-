@@ -120,11 +120,12 @@ public class MemberService {
     @Transactional
     public MemberVo recharge(String memberId, RechargeReq req) {
         CurrentUser current = Access.requirePerm("member:balance:recharge", "无会员储值充值权限");
-        Member member = requireMember(current, memberId);
+        requireMember(current, memberId);
         long amount = req.amount();
         if (amount > MAX_RECHARGE_FEN) {
             throw new BizException(30002, "单笔充值不超过 1000 元");
         }
+        Member member = memberMapper.selectByIdForUpdate(memberId);
         long balanceAfter = member.getBalance() + amount;
         member.setBalance(balanceAfter);
         memberMapper.update(null, new LambdaUpdateWrapper<Member>()

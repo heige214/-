@@ -175,6 +175,7 @@ public class OrderService {
                 : Math.round(subtotal * (1 - levelService.discountRate(member.getLevelId())));
         long amount = subtotal - discount;
 
+        // 储值余额在此仅做预检，实际扣款在 simulatePayment 中加行锁后重新校验
         if ("BALANCE".equals(dbMethod)) {
             if (member == null) {
                 throw new BizException(30015, "会员储值支付需先识别会员");
@@ -260,9 +261,8 @@ public class OrderService {
                 || !current.storeId().equals(order.getStoreId())) {
             throw new BizException(30040, "支付单不存在");
         }
-        Payment payment = paymentMapper.selectOne(new LambdaQueryWrapper<Payment>()
-                .eq(Payment::getId, lookedUp.getId())
-                .last("FOR UPDATE"));
+        // 订单已锁定后再按支付单行加锁；重复查询返回当前读，能看到首个事务已提交的支付状态
+        Payment payment = paymentMapper.selectByIdForUpdate(lookedUp.getId());
         if (payment == null || !current.tenantId().equals(payment.getTenantId())) {
             throw new BizException(30040, "支付单不存在");
         }
@@ -567,9 +567,7 @@ public class OrderService {
         if (!"BALANCE".equals(order.getPayMethod()) || order.getMemberId() == null) {
             return;
         }
-        Member member = memberMapper.selectOne(new LambdaQueryWrapper<Member>()
-                .eq(Member::getId, order.getMemberId())
-                .last("FOR UPDATE"));
+        Member member = memberMapper.selectByIdForUpdate(order.getMemberId());
         if (member == null) {
             return;
         }
