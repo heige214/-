@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -165,27 +166,28 @@ public class MemberService {
     @Transactional
     public void delete(String memberId) {
         CurrentUser current = Access.requirePerm("member:info:delete", "仅店长可删除会员");
-        requireMember(current, memberId);
-        // 与收款共用会员行锁，避免删除过程中一笔未支付订单被改成已支付
+        // 第一句就是锁定读，避免普通查询先建立 REPEATABLE READ 快照，漏掉等待期间刚支付成功的订单。
+        // 先锁订单再锁会员，与退款的加锁顺序一致。idx_orders_member 把锁限定在该会员的订单上。
+        List<StoreOrder> related = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getTenantId, current.tenantId())
+                .eq(StoreOrder::getMemberId, memberId)
+                .in(StoreOrder::getStatus, List.of("SUCCESS", "REFUNDED", "PENDING"))
+                .last("FOR UPDATE"));
+        List<StoreOrder> pendingOrders = new ArrayList<>();
+        for (StoreOrder relatedOrder : related) {
+            if ("PENDING".equals(relatedOrder.getStatus())) {
+                pendingOrders.add(relatedOrder);
+            } else {
+                throw new BizException(30003, "该会员有历史订单，不可删除");
+            }
+        }
         Member member = memberMapper.selectOne(new LambdaQueryWrapper<Member>()
                 .eq(Member::getId, memberId)
                 .last("FOR UPDATE"));
-        if (member == null) {
+        if (member == null || !current.tenantId().equals(member.getTenantId())
+                || !current.storeId().equals(member.getStoreId())) {
             throw new BizException(30004, "会员不存在");
         }
-        // 只有支付成功或已退款才算购买记录；未支付和支付失败不阻止删除
-        Long orderCount = orderMapper.selectCount(new LambdaQueryWrapper<StoreOrder>()
-                .eq(StoreOrder::getTenantId, current.tenantId())
-                .eq(StoreOrder::getMemberId, member.getId())
-                .in(StoreOrder::getStatus, List.of("SUCCESS", "REFUNDED")));
-        if (orderCount != null && orderCount > 0) {
-            throw new BizException(30003, "该会员有历史订单，不可删除");
-        }
-        List<StoreOrder> pendingOrders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
-                .eq(StoreOrder::getTenantId, current.tenantId())
-                .eq(StoreOrder::getMemberId, member.getId())
-                .eq(StoreOrder::getStatus, "PENDING")
-                .last("FOR UPDATE"));
         for (StoreOrder pending : pendingOrders) {
             orderMapper.update(null, new LambdaUpdateWrapper<StoreOrder>()
                     .eq(StoreOrder::getId, pending.getId())

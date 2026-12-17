@@ -249,15 +249,23 @@ public class OrderService {
     @Transactional
     public OrderVo simulatePayment(String paymentId, PaymentSimulateReq req) {
         CurrentUser current = Access.requirePerm("cashier:order:create", "无收银收款权限");
-        Payment payment = paymentMapper.selectById(paymentId);
+        Payment lookedUp = paymentMapper.selectById(paymentId);
+        if (lookedUp == null || !current.tenantId().equals(lookedUp.getTenantId())) {
+            throw new BizException(30040, "支付单不存在");
+        }
+        // 先锁订单再锁支付单，和退款、删除会员一样都是订单在会员之前，避免交叉死锁。
+        // 并发的第二次请求会等到第一次提交，再看到已支付并直接返回。
+        StoreOrder order = orderMapper.selectByIdForUpdate(lookedUp.getOrderId());
+        if (order == null || !current.tenantId().equals(order.getTenantId())
+                || !current.storeId().equals(order.getStoreId())) {
+            throw new BizException(30040, "支付单不存在");
+        }
+        Payment payment = paymentMapper.selectOne(new LambdaQueryWrapper<Payment>()
+                .eq(Payment::getId, lookedUp.getId())
+                .last("FOR UPDATE"));
         if (payment == null || !current.tenantId().equals(payment.getTenantId())) {
             throw new BizException(30040, "支付单不存在");
         }
-        StoreOrder order = orderMapper.selectById(payment.getOrderId());
-        if (order == null || !current.storeId().equals(order.getStoreId())) {
-            throw new BizException(30040, "支付单不存在");
-        }
-        // 幂等：已支付成功的直接返回当前结果
         if ("SUCCESS".equals(payment.getStatus()) && "SUCCESS".equals(order.getStatus())) {
             return assembler.toVo(order);
         }
@@ -275,7 +283,6 @@ public class OrderService {
         }
         boolean success = req == null || !Boolean.FALSE.equals(req.success());
         LocalDateTime now = LocalDateTime.now();
-        // 与删除会员使用同一把会员行锁：删除会先关掉未支付订单，这里拿不到锁就不会把已关闭的单改成已支付
         Member lockedMember = order.getMemberId() == null ? null : memberMapper.selectOne(
                 new LambdaQueryWrapper<Member>().eq(Member::getId, order.getMemberId()).last("FOR UPDATE"));
 
