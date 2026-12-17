@@ -170,6 +170,7 @@ public class MemberService {
         // 先锁订单再锁会员，与退款的加锁顺序一致。idx_orders_member 把锁限定在该会员的订单上。
         List<StoreOrder> related = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
                 .eq(StoreOrder::getTenantId, current.tenantId())
+                .eq(StoreOrder::getStoreId, current.storeId())
                 .eq(StoreOrder::getMemberId, memberId)
                 .in(StoreOrder::getStatus, List.of("SUCCESS", "REFUNDED", "PENDING"))
                 .last("FOR UPDATE"));
@@ -183,9 +184,10 @@ public class MemberService {
         }
         Member member = memberMapper.selectOne(new LambdaQueryWrapper<Member>()
                 .eq(Member::getId, memberId)
+                .eq(Member::getTenantId, current.tenantId())
+                .eq(Member::getStoreId, current.storeId())
                 .last("FOR UPDATE"));
-        if (member == null || !current.tenantId().equals(member.getTenantId())
-                || !current.storeId().equals(member.getStoreId())) {
+        if (member == null) {
             throw new BizException(30004, "会员不存在");
         }
         for (StoreOrder pending : pendingOrders) {

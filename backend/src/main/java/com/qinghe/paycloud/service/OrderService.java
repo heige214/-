@@ -267,7 +267,7 @@ public class OrderService {
             throw new BizException(30040, "支付单不存在");
         }
         if ("SUCCESS".equals(payment.getStatus()) && "SUCCESS".equals(order.getStatus())) {
-            return assembler.toVo(order);
+            return toVo(order, payment);
         }
         if (!"PENDING".equals(payment.getStatus()) || !"PENDING".equals(order.getStatus())) {
             throw new BizException(30041, "支付单已结束，请重新发起收款");
@@ -291,7 +291,7 @@ public class OrderService {
                 throw new BizException(30041, "支付单已结束，请重新发起收款");
             }
             saveOrderEvent(current.tenantId(), order.getId(), "PAY_CALLBACK", "FAILED", "模拟支付失败，订单关闭");
-            return assembler.toVo(order);
+            return toVo(order, payment);
         }
 
         if ("BALANCE".equals(order.getPayMethod())) {
@@ -328,7 +328,25 @@ public class OrderService {
         }
         saveOrderEvent(current.tenantId(), order.getId(), "PAY_CALLBACK", "SUCCESS",
                 "模拟支付成功（" + payment.getPayMethod() + "）");
-        return assembler.toVo(order);
+        return toVo(order, payment);
+    }
+
+    /**
+     * 组装订单时带上当前事务已经锁定或更新的支付单。
+     * 事务开头的普通查询会建立可重复读快照，后面再查 payments 可能仍是 PENDING。
+     */
+    private OrderVo toVo(StoreOrder order, Payment payment) {
+        OrderVo vo = assembler.toVo(order);
+        if (vo == null || payment == null) {
+            return vo;
+        }
+        return new OrderVo(
+                vo.id(), vo.orderNo(), vo.items(),
+                vo.subtotal(), vo.discount(), vo.amount(),
+                vo.method(), vo.memberId(), vo.memberName(),
+                vo.status(), vo.cashierId(), vo.cashierName(),
+                vo.createdAt(), vo.refundAt(), vo.refundBy(),
+                payment.getId(), payment.getStatus(), vo.refundStatus());
     }
 
     /** 仅当支付单和订单都还是 PENDING 时才落终态，避免覆盖已关闭或已支付的单据。 */
