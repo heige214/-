@@ -43,7 +43,7 @@ public final class StoreDtos {
             String method, String memberId, String memberName,
             String status, String cashierId, String cashierName,
             String createdAt, String refundAt, String refundBy,
-            String paymentId, String paymentStatus
+            String paymentId, String paymentStatus, String refundStatus
     ) {
     }
 
@@ -64,6 +64,10 @@ public final class StoreDtos {
     }
 
     public record RefundReq(String reason) {
+    }
+
+    /** pendingApproval 为 true 时订单仍是已支付，退款单待 refund:approve 复核 */
+    public record RefundResult(OrderVo order, boolean pendingApproval) {
     }
 
     // ---------------- 会员 ----------------

@@ -496,7 +496,8 @@ CREATE TABLE IF NOT EXISTS orders (
   PRIMARY KEY (id),
   UNIQUE KEY uk_orders_no (tenant_id, order_no),
   KEY idx_orders_store_time (tenant_id, store_id, created_at),
-  KEY idx_orders_shift (tenant_id, shift_id)
+  KEY idx_orders_shift (tenant_id, shift_id),
+  KEY idx_orders_member (tenant_id, member_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='交易订单（合并 store_order 与 transaction_ledger）';
 
 CREATE TABLE IF NOT EXISTS order_items (

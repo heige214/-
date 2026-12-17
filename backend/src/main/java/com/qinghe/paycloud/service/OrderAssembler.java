@@ -61,9 +61,14 @@ public class OrderAssembler {
         List<Refund> refunds = refundMapper.selectList(new LambdaQueryWrapper<Refund>()
                 .in(Refund::getOrderId, orderIds)
                 .orderByDesc(Refund::getCreatedAt));
-        Map<String, Refund> refundMap = new HashMap<>();
+        Map<String, Refund> doneRefunds = new HashMap<>();
+        Map<String, Refund> pendingRefunds = new HashMap<>();
         for (Refund refund : refunds) {
-            refundMap.putIfAbsent(refund.getOrderId(), refund);
+            if ("DONE".equals(refund.getStatus())) {
+                doneRefunds.putIfAbsent(refund.getOrderId(), refund);
+            } else if ("PENDING".equals(refund.getStatus())) {
+                pendingRefunds.putIfAbsent(refund.getOrderId(), refund);
+            }
         }
 
         List<Payment> payments = paymentMapper.selectList(new LambdaQueryWrapper<Payment>()
@@ -79,7 +84,7 @@ public class OrderAssembler {
         for (StoreOrder o : orders) {
             if (o.getMemberId() != null) memberIds.add(o.getMemberId());
             if (o.getCashierId() != null) userIds.add(o.getCashierId());
-            Refund r = refundMap.get(o.getId());
+            Refund r = doneRefunds.get(o.getId());
             if (r != null && r.getOperatorId() != null) userIds.add(r.getOperatorId());
         }
         Map<String, String> memberNames = new HashMap<>();
@@ -97,8 +102,10 @@ public class OrderAssembler {
 
         List<OrderVo> result = new ArrayList<>(orders.size());
         for (StoreOrder o : orders) {
-            Refund refund = refundMap.get(o.getId());
+            Refund done = doneRefunds.get(o.getId());
+            Refund pending = pendingRefunds.get(o.getId());
             Payment payment = paymentMap.get(o.getId());
+            String refundStatus = pending != null ? "PENDING" : (done != null ? "DONE" : null);
             result.add(new OrderVo(
                     o.getId(), o.getOrderNo(),
                     itemMap.getOrDefault(o.getId(), List.of()),
@@ -112,10 +119,11 @@ public class OrderAssembler {
                     o.getCashierId(),
                     userNames.getOrDefault(o.getCashierId(), "未知"),
                     TimeUtil.fmt(o.getCreatedAt()),
-                    refund == null ? null : TimeUtil.fmt(refund.getCreatedAt()),
-                    refund == null ? null : userNames.getOrDefault(refund.getOperatorId(), refund.getOperatorId()),
+                    done == null ? null : TimeUtil.fmt(done.getCreatedAt()),
+                    done == null ? null : userNames.getOrDefault(done.getOperatorId(), done.getOperatorId()),
                     payment == null ? null : payment.getId(),
-                    payment == null ? null : payment.getStatus()
+                    payment == null ? null : payment.getStatus(),
+                    refundStatus
             ));
         }
         return result;
