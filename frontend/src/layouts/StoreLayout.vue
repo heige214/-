@@ -73,11 +73,16 @@ function loadData() {
   void terminal.refreshAll().catch(() => undefined)
 }
 
-onMounted(loadData)
+onMounted(() => {
+  // 新会话进入门店终端前先清空上一个账号残留的当班/列表状态，再从接口拉取最新数据
+  terminal.reset()
+  loadData()
+})
 watch(() => route.meta.tabKey, loadData)
 
 function onLogout() {
   logout()
+  terminal.reset()
   router.push('/site')
 }
 </script>

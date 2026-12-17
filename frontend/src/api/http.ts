@@ -36,6 +36,8 @@ export async function http<T>(path: string, options: HttpOptions = {}): Promise<
     res = await fetch(`${BASE_URL}${path}`, {
       method: options.method ?? 'GET',
       headers,
+      // 禁用浏览器缓存：切换账号后不能复用上一个账号的接口响应
+      cache: 'no-store',
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     })
   } catch {

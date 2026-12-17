@@ -8,25 +8,28 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 @Data
-@TableName("store_order")
+@TableName("orders")
 public class StoreOrder {
 
     @TableId(type = IdType.INPUT)
     private String id;
-    private String storeId;
+    private String tenantId;
     private String orderNo;
-    private String shiftId;
-    private String memberId;
-    private Long subtotal;
-    private Long discount;
-    private Long amount;
-    /** scan 扫码 / card 银行卡 / balance 会员储值 */
+    private String tradeNo;
+    private String storeId;
+    private String channelId;
     private String payMethod;
-    /** paid 已支付 / refunded 已退款 */
+    private String itemSummary;
+    private Long originalAmount;
+    private Long discountAmount;
+    private Long receivableAmount;
+    private Long feeAmount;
+    private Long paidAmount;
     private String status;
+    private String memberId;
+    private String memberLevelName;
+    private Integer memberDiscountRate;
     private String cashierId;
-    private LocalDateTime refundAt;
-    private String refundBy;
-    private String refundReason;
+    private String shiftId;
     private LocalDateTime createdAt;
 }

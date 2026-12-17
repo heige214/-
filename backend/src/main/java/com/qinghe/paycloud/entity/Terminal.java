@@ -8,19 +8,20 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 @Data
-@TableName("member_log")
-public class MemberLog {
+@TableName("terminals")
+public class Terminal {
 
     @TableId(type = IdType.INPUT)
     private String id;
+    private String tenantId;
     private String storeId;
-    private String memberId;
-    /** recharge 充值 / consume 消费 / refund 退款退回 */
+    private String name;
     private String type;
-    private Long amount;
-    private Long balanceAfter;
-    private String orderId;
-    private String note;
-    private String createdBy;
+    private String code;
+    private String status;
+    private LocalDateTime lastHeartbeatAt;
+    private String firmwareVersion;
+    private String networkSignal;
+    private Integer todayTradeCount;
     private LocalDateTime createdAt;
 }

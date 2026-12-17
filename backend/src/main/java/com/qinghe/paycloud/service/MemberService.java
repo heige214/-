@@ -2,7 +2,8 @@ package com.qinghe.paycloud.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.qinghe.paycloud.auth.AuthContext;
+import com.qinghe.paycloud.auth.CurrentUser;
+import com.qinghe.paycloud.common.Access;
 import com.qinghe.paycloud.common.AuditService;
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.TimeUtil;
@@ -12,11 +13,10 @@ import com.qinghe.paycloud.dto.StoreDtos.MemberLogVo;
 import com.qinghe.paycloud.dto.StoreDtos.MemberVo;
 import com.qinghe.paycloud.dto.StoreDtos.RechargeReq;
 import com.qinghe.paycloud.entity.Member;
-import com.qinghe.paycloud.entity.MemberLog;
+import com.qinghe.paycloud.entity.MemberWalletTransaction;
 import com.qinghe.paycloud.entity.StoreOrder;
-import com.qinghe.paycloud.entity.StoreStaff;
-import com.qinghe.paycloud.mapper.MemberLogMapper;
 import com.qinghe.paycloud.mapper.MemberMapper;
+import com.qinghe.paycloud.mapper.MemberWalletTransactionMapper;
 import com.qinghe.paycloud.mapper.StoreOrderMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,66 +32,89 @@ public class MemberService {
     private static final long MAX_RECHARGE_FEN = 100000L;
 
     private final MemberMapper memberMapper;
-    private final MemberLogMapper memberLogMapper;
+    private final MemberWalletTransactionMapper walletMapper;
     private final StoreOrderMapper orderMapper;
+    private final MemberLevelService levelService;
     private final AuditService auditService;
 
-    public MemberService(MemberMapper memberMapper, MemberLogMapper memberLogMapper,
-                         StoreOrderMapper orderMapper, AuditService auditService) {
+    public MemberService(MemberMapper memberMapper, MemberWalletTransactionMapper walletMapper,
+                         StoreOrderMapper orderMapper, MemberLevelService levelService, AuditService auditService) {
         this.memberMapper = memberMapper;
-        this.memberLogMapper = memberLogMapper;
+        this.walletMapper = walletMapper;
         this.orderMapper = orderMapper;
+        this.levelService = levelService;
         this.auditService = auditService;
     }
 
     public List<MemberVo> list() {
-        StoreStaff staff = AuthContext.require();
+        CurrentUser current = Access.requirePerm("member:info:view", "无查看会员权限");
         List<Member> members = memberMapper.selectList(new LambdaQueryWrapper<Member>()
-                .eq(Member::getStoreId, staff.getStoreId())
+                .eq(Member::getTenantId, current.tenantId())
+                .eq(Member::getStoreId, current.storeId())
                 .orderByDesc(Member::getCreatedAt));
-        return members.stream().map(this::toVo).toList();
+        return members.stream().map(m -> toVo(current, m)).toList();
     }
 
     public List<MemberLogVo> logs(String memberId) {
-        StoreStaff staff = AuthContext.require();
-        Member member = requireMember(staff.getStoreId(), memberId);
-        List<MemberLog> logs = memberLogMapper.selectList(new LambdaQueryWrapper<MemberLog>()
-                .eq(MemberLog::getStoreId, staff.getStoreId())
-                .eq(MemberLog::getMemberId, member.getId())
-                .orderByDesc(MemberLog::getCreatedAt));
-        return logs.stream()
-                .map(l -> new MemberLogVo(l.getId(), l.getMemberId(), l.getType(), l.getAmount(), l.getNote(), TimeUtil.fmt(l.getCreatedAt())))
-                .toList();
+        CurrentUser current = Access.requirePerm("member:record:view", "无查看会员记录权限");
+        Member member = requireMember(current, memberId);
+        List<MemberWalletTransaction> txs = walletMapper.selectList(new LambdaQueryWrapper<MemberWalletTransaction>()
+                .eq(MemberWalletTransaction::getTenantId, current.tenantId())
+                .eq(MemberWalletTransaction::getMemberId, member.getId())
+                .orderByDesc(MemberWalletTransaction::getCreatedAt));
+        return txs.stream().map(tx -> {
+            String type = switch (tx.getType()) {
+                case "RECHARGE" -> "recharge";
+                case "REFUND_REVERSE" -> "refund";
+                default -> "consume";
+            };
+            String note;
+            if ("RECHARGE".equals(tx.getType())) {
+                note = "门店充值 · 扫码";
+            } else if (tx.getOrderId() != null) {
+                StoreOrder order = orderMapper.selectById(tx.getOrderId());
+                String orderNo = order == null ? "" : order.getOrderNo();
+                note = ("REFUND_REVERSE".equals(tx.getType()) ? "退款 · " : "消费 · ") + orderNo;
+            } else {
+                note = "消费";
+            }
+            return new MemberLogVo(tx.getId(), tx.getMemberId(), type, Math.abs(tx.getAmount()), note,
+                    TimeUtil.fmt(tx.getCreatedAt()));
+        }).toList();
     }
 
     @Transactional
     public MemberVo create(MemberCreateReq req) {
-        StoreStaff staff = AuthContext.require();
+        CurrentUser current = Access.requirePerm("member:info:create", "无新建会员权限");
         String name = req.name().trim();
         String phone = req.phone().trim();
-        String level = toDbLevel(req.level());
+        String levelId = levelService.resolveLevelId(current.tenantId(), req.level());
         Long exists = memberMapper.selectCount(new LambdaQueryWrapper<Member>()
-                .eq(Member::getStoreId, staff.getStoreId())
+                .eq(Member::getTenantId, current.tenantId())
                 .eq(Member::getPhone, phone));
         if (exists != null && exists > 0) {
             throw new BizException(30001, "该手机号已是会员");
         }
         Member member = new Member();
         member.setId(TimeUtil.newId("m"));
-        member.setStoreId(staff.getStoreId());
+        member.setTenantId(current.tenantId());
+        member.setMemberNo("M" + TimeUtil.newId("").toUpperCase());
         member.setName(name);
         member.setPhone(phone);
-        member.setLevel(level);
+        member.setLevelId(levelId);
+        member.setStoreId(current.storeId());
         member.setBalance(0L);
+        member.setTotalConsumed(0L);
+        member.setStatus(1);
         member.setCreatedAt(LocalDateTime.now());
         memberMapper.insert(member);
-        return toVo(member);
+        return toVo(current, member);
     }
 
     @Transactional
     public MemberVo recharge(String memberId, RechargeReq req) {
-        StoreStaff staff = AuthContext.require();
-        Member member = requireMember(staff.getStoreId(), memberId);
+        CurrentUser current = Access.requirePerm("member:balance:recharge", "无会员储值充值权限");
+        Member member = requireMember(current, memberId);
         long amount = req.amount();
         if (amount > MAX_RECHARGE_FEN) {
             throw new BizException(30002, "单笔充值不超过 1000 元");
@@ -101,91 +124,69 @@ public class MemberService {
         memberMapper.update(null, new LambdaUpdateWrapper<Member>()
                 .eq(Member::getId, member.getId())
                 .set(Member::getBalance, balanceAfter));
-        MemberLog log = new MemberLog();
-        log.setId(TimeUtil.newId("ml"));
-        log.setStoreId(staff.getStoreId());
-        log.setMemberId(member.getId());
-        log.setType("recharge");
-        log.setAmount(amount);
-        log.setBalanceAfter(balanceAfter);
-        log.setNote("门店充值 · 扫码");
-        log.setCreatedBy(staff.getId());
-        log.setCreatedAt(LocalDateTime.now());
-        memberLogMapper.insert(log);
-        return toVo(member);
+
+        String txId = TimeUtil.newId("ml");
+        MemberWalletTransaction tx = new MemberWalletTransaction();
+        tx.setId(txId);
+        tx.setTenantId(current.tenantId());
+        tx.setMemberId(member.getId());
+        tx.setStoreId(current.storeId());
+        tx.setType("RECHARGE");
+        tx.setAmount(amount);
+        tx.setBalanceAfter(balanceAfter);
+        tx.setOperatorId(current.userId());
+        tx.setIdempotencyKey("RECHARGE:" + txId);
+        tx.setCreatedAt(LocalDateTime.now());
+        walletMapper.insert(tx);
+        return toVo(current, member);
     }
 
     @Transactional
     public MemberVo updateLevel(String memberId, LevelReq req) {
-        StoreStaff staff = AuthContext.require();
-        AuditService.requireManager(staff, "仅店长可修改会员等级与折扣");
-        Member member = requireMember(staff.getStoreId(), memberId);
-        String oldLevel = member.getLevel();
-        String newLevel = toDbLevel(req.level());
+        CurrentUser current = Access.requirePerm("member:level:discount:edit", "仅店长可修改会员等级与折扣");
+        Member member = requireMember(current, memberId);
+        String oldName = levelService.toCnLevel(current.tenantId(), member.getLevelId());
+        String levelId = levelService.resolveLevelId(current.tenantId(), req.level());
+        member.setLevelId(levelId);
         memberMapper.update(null, new LambdaUpdateWrapper<Member>()
                 .eq(Member::getId, member.getId())
-                .set(Member::getLevel, newLevel));
-        member.setLevel(newLevel);
+                .set(Member::getLevelId, levelId));
+        String newName = levelService.toCnLevel(current.tenantId(), levelId);
         auditService.record("MEMBER_LEVEL_EDIT", "member", member.getId(),
-                Map.of("before", oldLevel, "after", newLevel));
-        return toVo(member);
+                Map.of("before", oldName, "after", newName));
+        return toVo(current, member);
     }
 
     @Transactional
     public void delete(String memberId) {
-        StoreStaff staff = AuthContext.require();
-        AuditService.requireManager(staff, "仅店长可删除会员");
-        Member member = requireMember(staff.getStoreId(), memberId);
+        CurrentUser current = Access.requirePerm("member:info:delete", "仅店长可删除会员");
+        Member member = requireMember(current, memberId);
         Long orderCount = orderMapper.selectCount(new LambdaQueryWrapper<StoreOrder>()
-                .eq(StoreOrder::getStoreId, staff.getStoreId())
+                .eq(StoreOrder::getTenantId, current.tenantId())
                 .eq(StoreOrder::getMemberId, member.getId()));
         if (orderCount != null && orderCount > 0) {
             throw new BizException(30003, "该会员有历史订单，不可删除");
         }
-        memberLogMapper.delete(new LambdaQueryWrapper<MemberLog>().eq(MemberLog::getMemberId, member.getId()));
+        walletMapper.delete(new LambdaQueryWrapper<MemberWalletTransaction>()
+                .eq(MemberWalletTransaction::getTenantId, current.tenantId())
+                .eq(MemberWalletTransaction::getMemberId, member.getId()));
         memberMapper.deleteById(member.getId());
-        auditService.record("MEMBER_DELETE", "member", member.getId(), Map.of("name", member.getName(), "phone", member.getPhone()));
+        auditService.record("MEMBER_DELETE", "member", member.getId(),
+                Map.of("name", member.getName(), "phone", member.getPhone()));
     }
 
-    private Member requireMember(String storeId, String memberId) {
+    private Member requireMember(CurrentUser current, String memberId) {
         Member member = memberMapper.selectById(memberId);
-        if (member == null || !storeId.equals(member.getStoreId())) {
+        if (member == null || !current.tenantId().equals(member.getTenantId())
+                || !current.storeId().equals(member.getStoreId())) {
             throw new BizException(30004, "会员不存在");
         }
         return member;
     }
 
-    public static String toDbLevel(String level) {
-        if (level == null) {
-            return "NORMAL";
-        }
-        return switch (level.trim()) {
-            case "银卡", "SILVER", "silver" -> "SILVER";
-            case "金卡", "GOLD", "gold" -> "GOLD";
-            default -> "NORMAL";
-        };
-    }
-
-    public static String toCnLevel(String dbLevel) {
-        if (dbLevel == null) {
-            return "普通";
-        }
-        return switch (dbLevel) {
-            case "SILVER" -> "银卡";
-            case "GOLD" -> "金卡";
-            default -> "普通";
-        };
-    }
-
-    public static double discountRate(String dbLevel) {
-        return switch (dbLevel == null ? "NORMAL" : dbLevel) {
-            case "SILVER" -> 0.95;
-            case "GOLD" -> 0.9;
-            default -> 1.0;
-        };
-    }
-
-    private MemberVo toVo(Member m) {
-        return new MemberVo(m.getId(), m.getName(), m.getPhone(), toCnLevel(m.getLevel()), m.getBalance(), TimeUtil.fmt(m.getCreatedAt()));
+    private MemberVo toVo(CurrentUser current, Member m) {
+        return new MemberVo(m.getId(), m.getName(), m.getPhone(),
+                levelService.toCnLevel(current.tenantId(), m.getLevelId()), m.getBalance(),
+                TimeUtil.fmt(m.getCreatedAt()));
     }
 }

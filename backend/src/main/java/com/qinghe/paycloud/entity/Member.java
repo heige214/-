@@ -8,16 +8,19 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 @Data
-@TableName("member")
+@TableName("members")
 public class Member {
 
     @TableId(type = IdType.INPUT)
     private String id;
-    private String storeId;
+    private String tenantId;
+    private String memberNo;
     private String name;
     private String phone;
-    /** NORMAL 普通 / SILVER 银卡 / GOLD 金卡 */
-    private String level;
+    private String levelId;
+    private String storeId;
     private Long balance;
+    private Long totalConsumed;
+    private Integer status;
     private LocalDateTime createdAt;
 }
