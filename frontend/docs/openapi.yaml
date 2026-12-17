@@ -2680,6 +2680,60 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
 
+
+  /admin/reports/overview:
+    get:
+      tags: [报表分析]
+      summary: 报表概览（汇总 + 按天明细 + 按支付方式统计），默认近7天
+      x-required-permission: report:view
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: startDate
+          in: query
+          required: false
+          description: 起始日期 yyyy-MM-dd，默认近7天
+          schema: { type: string, format: date }
+        - name: endDate
+          in: query
+          required: false
+          description: 结束日期 yyyy-MM-dd，默认今天
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminReportOverview" }
+        "400":
+          description: 日期参数非法或起止倒置（业务错误码 10001）
+
+  /admin/reports/export:
+    get:
+      tags: [报表分析]
+      summary: 按天明细导出 CSV（独立权限点，写审计日志）
+      x-required-permission: report:export
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: startDate
+          in: query
+          required: false
+          schema: { type: string, format: date }
+        - name: endDate
+          in: query
+          required: false
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: CSV 文本（按天明细）
+          content:
+            text/csv:
+              schema: { type: string }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3074,3 +3128,40 @@ components:
             properties:
               label: { type: string }
               amount: { type: integer, format: int64 }
+
+    AdminReportSummary:
+      type: object
+      properties:
+        successOrderCount: { type: integer, description: 成功订单数 }
+        paidAmount: { type: integer, format: int64, description: 实收金额（分） }
+        refundOrderCount: { type: integer, description: 退款订单数 }
+        refundAmount: { type: integer, format: int64, description: 退款金额（分） }
+        netAmount: { type: integer, format: int64, description: 净额=实收-退款（分） }
+
+    AdminReportDaily:
+      type: object
+      properties:
+        date: { type: string, format: date }
+        orderCount: { type: integer }
+        paidAmount: { type: integer, format: int64 }
+        refundCount: { type: integer }
+        refundAmount: { type: integer, format: int64 }
+        netAmount: { type: integer, format: int64 }
+
+    AdminReportMethod:
+      type: object
+      properties:
+        method: { type: string, enum: [SCAN, CARD, BALANCE] }
+        orderCount: { type: integer }
+        amount: { type: integer, format: int64, description: 成功订单金额（分） }
+
+    AdminReportOverview:
+      type: object
+      properties:
+        summary: { $ref: "#/components/schemas/AdminReportSummary" }
+        daily:
+          type: array
+          items: { $ref: "#/components/schemas/AdminReportDaily" }
+        methods:
+          type: array
+          items: { $ref: "#/components/schemas/AdminReportMethod" }
