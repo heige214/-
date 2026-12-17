@@ -14,9 +14,11 @@ import com.qinghe.paycloud.dto.StoreDtos.MemberVo;
 import com.qinghe.paycloud.dto.StoreDtos.RechargeReq;
 import com.qinghe.paycloud.entity.Member;
 import com.qinghe.paycloud.entity.MemberWalletTransaction;
+import com.qinghe.paycloud.entity.Payment;
 import com.qinghe.paycloud.entity.StoreOrder;
 import com.qinghe.paycloud.mapper.MemberMapper;
 import com.qinghe.paycloud.mapper.MemberWalletTransactionMapper;
+import com.qinghe.paycloud.mapper.PaymentMapper;
 import com.qinghe.paycloud.mapper.StoreOrderMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,14 +36,17 @@ public class MemberService {
     private final MemberMapper memberMapper;
     private final MemberWalletTransactionMapper walletMapper;
     private final StoreOrderMapper orderMapper;
+    private final PaymentMapper paymentMapper;
     private final MemberLevelService levelService;
     private final AuditService auditService;
 
     public MemberService(MemberMapper memberMapper, MemberWalletTransactionMapper walletMapper,
-                         StoreOrderMapper orderMapper, MemberLevelService levelService, AuditService auditService) {
+                         StoreOrderMapper orderMapper, PaymentMapper paymentMapper,
+                         MemberLevelService levelService, AuditService auditService) {
         this.memberMapper = memberMapper;
         this.walletMapper = walletMapper;
         this.orderMapper = orderMapper;
+        this.paymentMapper = paymentMapper;
         this.levelService = levelService;
         this.auditService = auditService;
     }
@@ -160,14 +165,37 @@ public class MemberService {
     @Transactional
     public void delete(String memberId) {
         CurrentUser current = Access.requirePerm("member:info:delete", "仅店长可删除会员");
-        Member member = requireMember(current, memberId);
-        // 只有支付成功或已退款才算购买记录；未支付（PENDING）和支付失败关闭（CLOSED）不阻止删除
+        requireMember(current, memberId);
+        // 与收款共用会员行锁，避免删除过程中一笔未支付订单被改成已支付
+        Member member = memberMapper.selectOne(new LambdaQueryWrapper<Member>()
+                .eq(Member::getId, memberId)
+                .last("FOR UPDATE"));
+        if (member == null) {
+            throw new BizException(30004, "会员不存在");
+        }
+        // 只有支付成功或已退款才算购买记录；未支付和支付失败不阻止删除
         Long orderCount = orderMapper.selectCount(new LambdaQueryWrapper<StoreOrder>()
                 .eq(StoreOrder::getTenantId, current.tenantId())
                 .eq(StoreOrder::getMemberId, member.getId())
                 .in(StoreOrder::getStatus, List.of("SUCCESS", "REFUNDED")));
         if (orderCount != null && orderCount > 0) {
             throw new BizException(30003, "该会员有历史订单，不可删除");
+        }
+        List<StoreOrder> pendingOrders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getTenantId, current.tenantId())
+                .eq(StoreOrder::getMemberId, member.getId())
+                .eq(StoreOrder::getStatus, "PENDING")
+                .last("FOR UPDATE"));
+        for (StoreOrder pending : pendingOrders) {
+            orderMapper.update(null, new LambdaUpdateWrapper<StoreOrder>()
+                    .eq(StoreOrder::getId, pending.getId())
+                    .eq(StoreOrder::getStatus, "PENDING")
+                    .set(StoreOrder::getStatus, "CLOSED"));
+            paymentMapper.update(null, new LambdaUpdateWrapper<Payment>()
+                    .eq(Payment::getTenantId, current.tenantId())
+                    .eq(Payment::getOrderId, pending.getId())
+                    .eq(Payment::getStatus, "PENDING")
+                    .set(Payment::getStatus, "FAILED"));
         }
         walletMapper.delete(new LambdaQueryWrapper<MemberWalletTransaction>()
                 .eq(MemberWalletTransaction::getTenantId, current.tenantId())

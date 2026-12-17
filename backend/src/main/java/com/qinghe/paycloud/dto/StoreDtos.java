@@ -43,7 +43,7 @@ public final class StoreDtos {
             String method, String memberId, String memberName,
             String status, String cashierId, String cashierName,
             String createdAt, String refundAt, String refundBy,
-            String paymentId, String paymentStatus
+            String paymentId, String paymentStatus, String refundStatus
     ) {
     }
 

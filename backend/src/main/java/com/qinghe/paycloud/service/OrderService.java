@@ -275,33 +275,36 @@ public class OrderService {
         }
         boolean success = req == null || !Boolean.FALSE.equals(req.success());
         LocalDateTime now = LocalDateTime.now();
+        // 与删除会员使用同一把会员行锁：删除会先关掉未支付订单，这里拿不到锁就不会把已关闭的单改成已支付
+        Member lockedMember = order.getMemberId() == null ? null : memberMapper.selectOne(
+                new LambdaQueryWrapper<Member>().eq(Member::getId, order.getMemberId()).last("FOR UPDATE"));
 
         if (!success) {
-            payment.setStatus("FAILED");
-            paymentMapper.updateById(payment);
-            order.setStatus("CLOSED");
-            orderMapper.updateById(order);
+            if (!markPaymentFinished(payment, order, "FAILED", "CLOSED", null)) {
+                throw new BizException(30041, "支付单已结束，请重新发起收款");
+            }
             saveOrderEvent(current.tenantId(), order.getId(), "PAY_CALLBACK", "FAILED", "模拟支付失败，订单关闭");
             return assembler.toVo(order);
         }
 
         if ("BALANCE".equals(order.getPayMethod())) {
-            Member member = order.getMemberId() == null ? null : memberMapper.selectById(order.getMemberId());
-            if (member == null) {
+            if (lockedMember == null) {
                 throw new BizException(30015, "会员不存在，无法完成储值支付");
             }
-            if (member.getBalance() < payment.getAmount()) {
+            if (lockedMember.getBalance() < payment.getAmount()) {
                 throw new BizException(30016, "会员储值余额不足");
             }
-            long balanceAfter = member.getBalance() - payment.getAmount();
-            member.setBalance(balanceAfter);
-            member.setTotalConsumed((member.getTotalConsumed() == null ? 0 : member.getTotalConsumed()) + payment.getAmount());
-            memberMapper.updateById(member);
+            long balanceAfter = lockedMember.getBalance() - payment.getAmount();
+            long totalConsumed = (lockedMember.getTotalConsumed() == null ? 0 : lockedMember.getTotalConsumed()) + payment.getAmount();
+            memberMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Member>()
+                    .eq(Member::getId, lockedMember.getId())
+                    .set(Member::getBalance, balanceAfter)
+                    .set(Member::getTotalConsumed, totalConsumed));
 
             MemberWalletTransaction tx = new MemberWalletTransaction();
             tx.setId(TimeUtil.newId("ml"));
             tx.setTenantId(current.tenantId());
-            tx.setMemberId(member.getId());
+            tx.setMemberId(lockedMember.getId());
             tx.setStoreId(current.storeId());
             tx.setType("CONSUME");
             tx.setAmount(-payment.getAmount());
@@ -313,14 +316,36 @@ public class OrderService {
             walletMapper.insert(tx);
         }
 
-        payment.setStatus("SUCCESS");
-        payment.setPaidAt(now);
-        paymentMapper.updateById(payment);
-        order.setStatus("SUCCESS");
-        orderMapper.updateById(order);
+        if (!markPaymentFinished(payment, order, "SUCCESS", "SUCCESS", now)) {
+            throw new BizException(30041, "支付单已结束，请重新发起收款");
+        }
         saveOrderEvent(current.tenantId(), order.getId(), "PAY_CALLBACK", "SUCCESS",
                 "模拟支付成功（" + payment.getPayMethod() + "）");
         return assembler.toVo(order);
+    }
+
+    /** 仅当支付单和订单都还是 PENDING 时才落终态，避免覆盖已关闭或已支付的单据。 */
+    private boolean markPaymentFinished(Payment payment, StoreOrder order, String paymentStatus,
+                                        String orderStatus, LocalDateTime paidAt) {
+        var paymentUpdate = new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Payment>()
+                .eq(Payment::getId, payment.getId())
+                .eq(Payment::getStatus, "PENDING")
+                .set(Payment::getStatus, paymentStatus);
+        if (paidAt != null) {
+            paymentUpdate.set(Payment::getPaidAt, paidAt);
+        }
+        int paymentRows = paymentMapper.update(null, paymentUpdate);
+        int orderRows = orderMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<StoreOrder>()
+                .eq(StoreOrder::getId, order.getId())
+                .eq(StoreOrder::getStatus, "PENDING")
+                .set(StoreOrder::getStatus, orderStatus));
+        if (paymentRows != 1 || orderRows != 1) {
+            return false;
+        }
+        payment.setStatus(paymentStatus);
+        payment.setPaidAt(paidAt);
+        order.setStatus(orderStatus);
+        return true;
     }
 
     private void saveOrderEvent(String tenantId, String orderId, String eventType, String statusCode, String description) {

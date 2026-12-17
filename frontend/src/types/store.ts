@@ -53,6 +53,8 @@ export interface StoreOrder {
   /** 支付单（payments 表）id 与状态：PENDING / SUCCESS / FAILED / REFUNDED */
   paymentId?: string
   paymentStatus?: string
+  /** 退款单状态：PENDING 待复核，DONE 已退完。未完成的退款不写入 refundAt */
+  refundStatus?: 'PENDING' | 'DONE'
 }
 
 /** 本店会员 */
