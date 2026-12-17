@@ -166,9 +166,12 @@ public class AdminOrderService {
         String cashierName = o.getCashierId() == null ? null :
                 Optional.ofNullable(staffMapper.selectById(o.getCashierId())).map(StoreStaff::getName).orElse(null);
 
+        long refundedAmount = refunds.stream().mapToLong(r -> nvl(r.getAmount())).sum();
+        long refundableAmount = Math.max(0, nvl(o.getAmount()) - refundedAmount);
         return new OrderDetailVo(
                 o.getId(), o.getOrderNo(), null, storeName, o.getId(), payMethod(o.getPayMethod()),
                 nvl(o.getSubtotal()), nvl(o.getDiscount()), receivable(o), feeOf(o), nvl(o.getAmount()),
+                refundableAmount, refundedAmount,
                 o.getStatus(), memberName, cashierName,
                 TimeUtil.fmt(o.getCreatedAt()), TimeUtil.fmt(payment == null ? null : payment.getPaidAt()),
                 itemVos, paymentVo, splitVos, refundVos, List.of()
@@ -213,22 +216,36 @@ public class AdminOrderService {
         return new RefundListVo(list, all.size());
     }
 
-    /** 发起退款：生成负向退款单，按原订单金额冲销，写审计。权限由 Controller @RequirePermission 强制。 */
+    /**
+     * 发起退款（记账式）：在订单详情内触发。
+     * 规则：仅 SUCCESS/PARTIAL_REFUNDED 可退；金额 ≤ 剩余可退余额；支持多次部分退款累计到全额；
+     * 按原分账规则生成负向冲销记录；退满置 REFUNDED、部分置 PARTIAL_REFUNDED；写审计 + 风控频次检查。
+     * 资金动作权限由 Controller @RequirePermission("refund:initiate") 强制。
+     */
     @Transactional
     public RefundResultVo refund(RefundReq req) {
         if (req == null || !notBlank(req.orderId())) throw new BizException(ErrorCode.FORBIDDEN, "订单ID不能为空");
         StoreOrder o = orderMapper.selectById(req.orderId());
         if (o == null) throw new BizException(ErrorCode.FORBIDDEN, "订单不存在");
         assertStoreScope(o.getStoreId());
-        if (!"SUCCESS".equals(o.getStatus())) {
-            throw new BizException(ErrorCode.FORBIDDEN, "仅支付成功的订单可退款");
+        String st = o.getStatus() == null ? "" : o.getStatus();
+        if (!"SUCCESS".equals(st) && !"PARTIAL_REFUNDED".equals(st)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "仅支付成功或部分退款的订单可退款");
         }
-        long amount = req.amount() == null ? nvl(o.getAmount()) : req.amount();
+
         long paid = nvl(o.getAmount());
-        if (amount <= 0 || amount > paid) {
-            throw new BizException(ErrorCode.FORBIDDEN, "退款金额必须大于0且不超过实付金额");
+        long alreadyRefunded = refundMapper.selectList(new LambdaQueryWrapper<Refund>()
+                        .eq(Refund::getOrderId, o.getId()))
+                .stream().mapToLong(r -> nvl(r.getAmount())).sum();
+        long remain = paid - alreadyRefunded;
+        if (remain <= 0) throw new BizException(ErrorCode.FORBIDDEN, "该订单已全额退款");
+        long amount = req.amount() == null ? remain : req.amount();
+        if (amount <= 0 || amount > remain) {
+            throw new BizException(ErrorCode.FORBIDDEN, "退款金额必须大于0且不超过剩余可退余额（" + remain + "分）");
         }
+
         StoreStaff current = AuthContext.require();
+        LocalDateTime now = LocalDateTime.now();
         Refund r = new Refund();
         r.setId(TimeUtil.newId("RF"));
         r.setTenantId(current.getTenantId());
@@ -238,19 +255,55 @@ public class AdminOrderService {
         r.setReason(req.reason());
         r.setStatus("SUCCESS");
         r.setOperatorId(current.getId());
-        r.setCreatedAt(LocalDateTime.now());
+        r.setCreatedAt(now);
         refundMapper.insert(r);
 
-        // 全额退款更新订单状态（负向交易冲销，留痕）
-        if (amount == paid) {
-            StoreOrder upd = new StoreOrder();
-            upd.setId(o.getId());
-            upd.setStatus("REFUNDED");
-            orderMapper.updateById(upd);
+        // 按原分账规则冲销：对每条原分账记录生成负向记录（金额取负、状态 REVERSED），实现记账式回冲
+        List<SplitRecord> originals = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
+                .eq(SplitRecord::getOrderId, o.getId()));
+        for (SplitRecord src : originals) {
+            SplitRecord rev = new SplitRecord();
+            rev.setId(TimeUtil.newId("SR"));
+            rev.setTenantId(src.getTenantId());
+            rev.setOrderId(o.getId());
+            rev.setRuleId(src.getRuleId());
+            rev.setRuleSnapshot(src.getRuleSnapshot());
+            rev.setReceiverAccountId(src.getReceiverAccountId());
+            rev.setRatio(src.getRatio());
+            rev.setAmount(-Math.round(nvl(src.getAmount()) * (double) amount / paid));
+            rev.setStatus("REVERSED");
+            rev.setCreatedAt(now);
+            splitMapper.insert(rev);
         }
+
+        // 更新订单状态：退满 REFUNDED，否则 PARTIAL_REFUNDED
+        long newRefunded = alreadyRefunded + amount;
+        StoreOrder upd = new StoreOrder();
+        upd.setId(o.getId());
+        upd.setStatus(newRefunded >= paid ? "REFUNDED" : "PARTIAL_REFUNDED");
+        orderMapper.updateById(upd);
+
+        // 风控检查：近 1 小时该操作人退款次数 ≥5 视为频次异常，写事件留痕（只标记预警，不动资金）
+        long recent = refundMapper.selectCount(new LambdaQueryWrapper<Refund>()
+                .eq(Refund::getOperatorId, current.getId())
+                .ge(Refund::getCreatedAt, now.minusHours(1)));
+        if (recent >= 5) {
+            OrderEvent ev = new OrderEvent();
+            ev.setId(TimeUtil.newId("EV"));
+            ev.setTenantId(current.getTenantId());
+            ev.setOrderId(o.getId());
+            ev.setEventType("REFUND_FREQUENCY_ALERT");
+            ev.setStatusCode("WARN");
+            ev.setDescription("操作人 " + current.getId() + " 近1小时退款 " + recent + " 笔，频次异常");
+            ev.setCreatedAt(now);
+            eventMapper.insert(ev);
+        }
+
         auditService.record("refund:initiate", "order", o.getId(),
-                Map.of("refundId", r.getId(), "amount", amount));
-        return new RefundResultVo(r.getId(), amount, r.getStatus(), "退款成功");
+                Map.of("refundId", r.getId(), "amount", amount, "reason", req.reason() == null ? "" : req.reason(),
+                        "operatorId", current.getId(), "afterStatus", upd.getStatus()));
+        return new RefundResultVo(r.getId(), amount, r.getStatus(),
+                newRefunded >= paid ? "全额退款成功" : "部分退款成功，剩余可退 " + (paid - newRefunded) + " 分");
     }
 
     // ---- 内部工具 ----

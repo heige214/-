@@ -72,6 +72,7 @@ public final class AdminOrderDtos {
             String id, String orderNo, String tradeNo,
             String storeName, String channelId, String payMethod,
             long originalAmount, long discountAmount, long receivableAmount, long feeAmount, long paidAmount,
+            long refundableAmount, long refundedAmount,
             String status, String memberName, String cashierName,
             String createdAt, String completedAt,
             List<AdminOrderItemVo> items,

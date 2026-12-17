@@ -108,6 +108,8 @@ export interface OrderDetail {
   receivableAmount: number
   feeAmount: number
   paidAmount: number
+  refundableAmount: number
+  refundedAmount: number
   status: string
   memberName: string | null
   cashierName: string | null

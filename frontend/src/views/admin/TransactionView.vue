@@ -188,15 +188,28 @@
         </el-table>
         <p v-else class="empty-tip">需 refund:view 权限查看</p>
 
-        <template v-if="canInitiateRefund && detail.status === 'SUCCESS'">
+        <template v-if="canInitiateRefund && (detail.status === 'SUCCESS' || detail.status === 'PARTIAL_REFUNDED')">
           <h4>发起退款</h4>
           <div class="refund-form">
-            <el-input-number v-model="refundAmountYuan" :min="0.01" :precision="2" :step="1" style="width: 180px" />
-            <span class="unit">元（实付 ¥{{ yuan(detail.paidAmount) }}，留空为全额）</span>
-            <el-input v-model="refundReason" placeholder="退款原因" style="width: 220px" />
+            <el-radio-group v-model="refundMode" size="small">
+              <el-radio-button value="full">全额退款</el-radio-button>
+              <el-radio-button value="partial">部分退款</el-radio-button>
+            </el-radio-group>
+            <el-input-number
+              v-if="refundMode === 'partial'"
+              v-model="refundAmountYuan"
+              :min="0.01"
+              :max="detail.refundableAmount / 100"
+              :precision="2"
+              :step="1"
+              style="width: 160px"
+            />
+            <span class="unit">实付 ¥{{ yuan(detail.paidAmount) }} · 已退 ¥{{ yuan(detail.refundedAmount) }} · 剩余可退 ¥{{ yuan(detail.refundableAmount) }}</span>
+            <el-input v-model="refundReason" placeholder="退款原因" style="width: 200px" />
             <el-button type="danger" :loading="refunding" @click="doRefund">确认退款</el-button>
           </div>
         </template>
+        <p v-else-if="detail.status === 'REFUNDED'" class="empty-tip">该订单已全额退款，不可再次退款</p>
 
         <!-- 事件：仅 order:event:view 可见 -->
         <template v-if="canEventView">
@@ -252,7 +265,7 @@ const statusTabs = [
 ] as const
 
 const STATUS_LABELS: Record<string, string> = {
-  SUCCESS: '支付成功', REFUNDED: '已退款', PENDING: '待支付', FAILED: '支付失败', ABNORMAL: '异常',
+  SUCCESS: '支付成功', PARTIAL_REFUNDED: '部分退款', REFUNDED: '已退款', PENDING: '待支付', FAILED: '支付失败', ABNORMAL: '异常',
 }
 const SPLIT_STATUS_LABELS: Record<string, string> = { SPLIT: '已分账', PENDING: '待分账', REFUNDED: '已冲销' }
 function statusLabel(s: string): string { return STATUS_LABELS[s] || s || '—' }
@@ -323,6 +336,7 @@ const detailVisible = ref(false)
 const detail = ref<OrderDetail | null>(null)
 const events = ref<EventRecord[]>([])
 const eventLoading = ref(false)
+const refundMode = ref<'full' | 'partial'>('full')
 const refundAmountYuan = ref<number>()
 const refundReason = ref('')
 const refunding = ref(false)
@@ -331,6 +345,7 @@ async function openDetail(id: string) {
   detailVisible.value = true
   detail.value = null
   events.value = []
+  refundMode.value = 'full'
   refundAmountYuan.value = undefined
   refundReason.value = ''
   try {
@@ -346,7 +361,9 @@ async function openDetail(id: string) {
 
 async function doRefund() {
   if (!detail.value) return
-  const fen = refundAmountYuan.value == null ? detail.value.paidAmount : Math.round(refundAmountYuan.value * 100)
+  const fen = refundMode.value === 'full' || refundAmountYuan.value == null
+    ? detail.value.refundableAmount
+    : Math.round(refundAmountYuan.value * 100)
   try {
     await refund({ orderId: detail.value.id, amount: fen, reason: refundReason.value || '后台发起退款' })
     ElMessage.success('退款成功')
@@ -403,7 +420,7 @@ if (canRefundView.value) loadRefunds()
 .section-head h3 { margin: 0; font-family: var(--font-serif); font-size: 16px; font-weight: 500; }
 .status-tag { padding: 2px 8px; border-radius: 4px; font-size: 12px; background: var(--el-fill-color-light); }
 .status-tag.st-success { color: #067d3a; background: #e6f7ee; }
-.status-tag.st-refunded { color: #b8860b; background: #fbf3d9; }
+.status-tag.st-refunded, .status-tag.st-partial_refunded { color: #b8860b; background: #fbf3d9; }
 .status-tag.st-abnormal, .status-tag.st-failed { color: #c0392b; background: #fdecea; }
 .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; margin-bottom: 14px; }
 .detail-grid > div { display: flex; align-items: center; gap: 8px; font-size: 13px; }

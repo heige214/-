@@ -243,6 +243,7 @@ INSERT IGNORE INTO sys_role_permission (role_id,permission_id) VALUES
   ('CFO','refund:approve'),
   ('FINANCE_DIRECTOR','refund:approve'),
   ('SUPER_ADMIN','refund:approve'),
+  ('FINANCE_DIRECTOR','refund:initiate'),
   ('FINANCE_SPECIALIST','refund:initiate'),
   ('STORE_MANAGER','refund:initiate'),
   ('SUPER_ADMIN','refund:initiate'),
