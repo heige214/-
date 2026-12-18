@@ -18,9 +18,10 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /**
- * 报表分析（后台只读）：基于 orders 的 SUCCESS/REFUNDED 聚合，按天与按支付方式统计。
- * 不依赖 Refund/其他模块实体，租户隔离由 TenantLineInnerInterceptor 在 SQL 层强制注入。
- * 管理员 store_id 可空 = 全租户；数据范围（REGION/门店）在其他模块实现，本模块按租户聚合。
+ * 报表分析（后台只读）：按天与按支付方式聚合订单实付与退款。
+ * 支付口径含所有曾支付成功的订单（SUCCESS/PARTIAL_REFUNDED/REFUNDED），退款额取 refunds 实际合计，
+ * 净额 = 实付 − 退款，全额退款订单的 +实付/−实付自然抵消，避免净额重复扣减。
+ * 租户隔离由 TenantLineInnerInterceptor 在 SQL 层强制注入；管理员 store_id 可空 = 全租户。
  */
 @Service
 public class AdminReportService {
@@ -87,30 +88,30 @@ public class AdminReportService {
         }
 
         long successCount = 0, paidAmount = 0, refundCount = refunds.size(), refundAmount = 0;
-        // 退款额按天：一笔退款单计入其创建当天
+        // 退款额按天：一笔退款单计入其创建当天（实际退款金额，部分退款只算已退部分）
         for (Refund r : refunds) {
             String day = r.getCreatedAt() == null ? "" : r.getCreatedAt().toLocalDate().format(DATE_FMT);
             DayAgg agg = byDay.get(day);
             if (agg != null) { agg.refundCount++; agg.refundAmount += nvl(r.getAmount()); }
             refundAmount += nvl(r.getAmount());
         }
-        // 成功订单：SUCCESS / PARTIAL_REFUNDED 计入成功笔数与支付金额（原订单金额）
-        // REFUNDED（全额退款）不计入成功，其退款额已由 refunds 统计（历史无退款单则回退按整单计）
+        // 历史兼容：全额退款订单若无对应 refunds 记录，按整单补计退款额，避免退款额漏数
+        for (StoreOrder o : orders) {
+            if ("REFUNDED".equals(o.getStatus()) && !refundByOrder.containsKey(o.getId())) {
+                refundCount++;
+                refundAmount += nvl(o.getAmount());
+                String day = o.getCreatedAt() == null ? "" : o.getCreatedAt().toLocalDate().format(DATE_FMT);
+                DayAgg agg = byDay.get(day);
+                if (agg != null) { agg.refundCount++; agg.refundAmount += nvl(o.getAmount()); }
+            }
+        }
+        // 支付口径：SUCCESS / PARTIAL_REFUNDED / REFUNDED 都曾支付成功，一律计入 paidAmount。
+        // 这样全额退款订单 +实付（计入 paid）与 −实付（计入 refund）自然抵消，
+        // netAmount = paidAmount − refundAmount 才是真实净收入，不会重复扣减。
         for (StoreOrder o : orders) {
             long amt = nvl(o.getAmount());
             String day = o.getCreatedAt() == null ? "" : o.getCreatedAt().toLocalDate().format(DATE_FMT);
             DayAgg agg = byDay.get(day);
-            String st = o.getStatus() == null ? "" : o.getStatus();
-            if ("REFUNDED".equals(st)) {
-                // 兼容历史数据：全额退款订单若无对应 refunds 记录，按整单补计退款额，避免丢数
-                if (!refundByOrder.containsKey(o.getId())) {
-                    refundCount++;
-                    refundAmount += amt;
-                    if (agg != null) { agg.refundCount++; agg.refundAmount += amt; }
-                }
-                continue;
-            }
-            // SUCCESS / PARTIAL_REFUNDED 均算成功交易，金额用原订单实付
             successCount++;
             paidAmount += amt;
             if (agg != null) { agg.orderCount++; agg.paidAmount += amt; }
