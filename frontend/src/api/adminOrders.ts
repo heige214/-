@@ -4,6 +4,7 @@
  * 金额单位：分；时间：yyyy-MM-dd HH:mm:ss。
  */
 import { http } from './http'
+import { getToken } from './session'
 
 export type OrderStatus =
   | 'ALL'
@@ -180,6 +181,26 @@ export function listRefunds(query: RefundQuery): Promise<RefundListResult> {
 /** 发起退款 */
 export function refund(req: RefundReq): Promise<RefundResult> {
   return http<RefundResult>('/admin/refunds', { method: 'POST', body: req })
+}
+
+/** 按当前筛选条件导出全量订单明细 CSV（服务端生成，不受分页限制） */
+export async function exportOrdersCsv(query: OrderQuery): Promise<string> {
+  const params = new URLSearchParams()
+  Object.entries(query).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') params.append(k, String(v))
+  })
+  const qs = params.toString()
+  const token = getToken() || ''
+  const res = await fetch(`/api/v1/admin/orders/export${qs ? '?' + qs : ''}`, {
+    headers: { Authorization: `Bearer ${token}`, 'X-Portal': 'ADMIN' },
+  })
+  const text = await res.text()
+  if (!res.ok) {
+    let msg = text
+    try { msg = (JSON.parse(text).message) || text } catch { /* keep raw */ }
+    throw new Error(msg || '导出失败')
+  }
+  return text
 }
 
 /** 金额格式化：分 → 元 */

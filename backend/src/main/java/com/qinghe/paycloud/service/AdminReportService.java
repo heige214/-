@@ -5,7 +5,9 @@ import com.qinghe.paycloud.common.AuditService;
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.ErrorCode;
 import com.qinghe.paycloud.dto.AdminReportDtos.*;
+import com.qinghe.paycloud.entity.Refund;
 import com.qinghe.paycloud.entity.StoreOrder;
+import com.qinghe.paycloud.mapper.RefundMapper;
 import com.qinghe.paycloud.mapper.StoreOrderMapper;
 import org.springframework.stereotype.Service;
 
@@ -24,21 +26,28 @@ import java.util.stream.Collectors;
 public class AdminReportService {
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+    /** 单次查询最大跨度（天），防止超长区间按天循环导致内存/性能问题。 */
+    private static final long MAX_RANGE_DAYS = 366;
 
     private final StoreOrderMapper orderMapper;
+    private final RefundMapper refundMapper;
     private final AuditService auditService;
 
-    public AdminReportService(StoreOrderMapper orderMapper, AuditService auditService) {
+    public AdminReportService(StoreOrderMapper orderMapper, RefundMapper refundMapper, AuditService auditService) {
         this.orderMapper = orderMapper;
+        this.refundMapper = refundMapper;
         this.auditService = auditService;
     }
 
-    /** 校验日期并返回 [start, end]，默认近7天（含今日）。非法/倒置抛业务错误 10001。 */
+    /** 校验日期并返回 [start, end]，默认近7天（含今日）。非法/倒置/超长抛业务错误 10001。 */
     private LocalDate[] resolveRange(String startDate, String endDate) {
         LocalDate end = endDate == null || endDate.isBlank() ? LocalDate.now() : parseDate(endDate, "endDate");
         LocalDate start = startDate == null || startDate.isBlank() ? end.minusDays(6) : parseDate(startDate, "startDate");
         if (start.isAfter(end)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "开始日期不能晚于结束日期");
+        }
+        if (start.until(end, java.time.temporal.ChronoUnit.DAYS) > MAX_RANGE_DAYS) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "查询跨度不能超过 " + MAX_RANGE_DAYS + " 天");
         }
         return new LocalDate[]{start, end};
     }
@@ -51,7 +60,7 @@ public class AdminReportService {
         }
     }
 
-    /** 概览：汇总 + 按天 + 按支付方式 */
+    /** 概览：汇总 + 按天 + 按支付方式。成功口径含 SUCCESS/PARTIAL_REFUNDED；退款额按 refunds 实际合计。 */
     public OverviewVo overview(String startDate, String endDate) {
         LocalDate[] range = resolveRange(startDate, endDate);
         LocalDate start = range[0], end = range[1];
@@ -59,32 +68,54 @@ public class AdminReportService {
         List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
                 .ge(StoreOrder::getCreatedAt, start.atStartOfDay())
                 .le(StoreOrder::getCreatedAt, end.atTime(23, 59, 59))
-                .in(StoreOrder::getStatus, "SUCCESS", "REFUNDED"));
+                .in(StoreOrder::getStatus, "SUCCESS", "PARTIAL_REFUNDED", "REFUNDED"));
 
-        // 按天聚合
+        // 按天聚合容器
         Map<String, DayAgg> byDay = new LinkedHashMap<>();
         for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
             byDay.put(d.format(DATE_FMT), new DayAgg());
         }
         Map<String, DayAgg> methodAgg = new LinkedHashMap<>();
 
-        long successCount = 0, paidAmount = 0, refundCount = 0, refundAmount = 0;
+        // 退款按订单汇总实际金额（部分退款只算已退部分）；按退款单创建时间归入对应日期
+        List<Refund> refunds = refundMapper.selectList(new LambdaQueryWrapper<Refund>()
+                .ge(Refund::getCreatedAt, start.atStartOfDay())
+                .le(Refund::getCreatedAt, end.atTime(23, 59, 59)));
+        Map<String, Long> refundByOrder = new HashMap<>();
+        for (Refund r : refunds) {
+            refundByOrder.merge(r.getOrderId(), nvl(r.getAmount()), Long::sum);
+        }
+
+        long successCount = 0, paidAmount = 0, refundCount = refunds.size(), refundAmount = 0;
+        // 退款额按天：一笔退款单计入其创建当天
+        for (Refund r : refunds) {
+            String day = r.getCreatedAt() == null ? "" : r.getCreatedAt().toLocalDate().format(DATE_FMT);
+            DayAgg agg = byDay.get(day);
+            if (agg != null) { agg.refundCount++; agg.refundAmount += nvl(r.getAmount()); }
+            refundAmount += nvl(r.getAmount());
+        }
+        // 成功订单：SUCCESS / PARTIAL_REFUNDED 计入成功笔数与支付金额（原订单金额）
+        // REFUNDED（全额退款）不计入成功，其退款额已由 refunds 统计（历史无退款单则回退按整单计）
         for (StoreOrder o : orders) {
             long amt = nvl(o.getAmount());
             String day = o.getCreatedAt() == null ? "" : o.getCreatedAt().toLocalDate().format(DATE_FMT);
             DayAgg agg = byDay.get(day);
-            boolean refunded = "REFUNDED".equals(o.getStatus());
-            if (refunded) {
-                refundCount++;
-                refundAmount += amt;
-                if (agg != null) { agg.refundCount++; agg.refundAmount += amt; }
-            } else {
-                successCount++;
-                paidAmount += amt;
-                if (agg != null) { agg.orderCount++; agg.paidAmount += amt; }
-                String method = o.getPayMethod() == null ? "UNKNOWN" : o.getPayMethod();
-                methodAgg.computeIfAbsent(method, k -> new DayAgg()).add(1, amt);
+            String st = o.getStatus() == null ? "" : o.getStatus();
+            if ("REFUNDED".equals(st)) {
+                // 兼容历史数据：全额退款订单若无对应 refunds 记录，按整单补计退款额，避免丢数
+                if (!refundByOrder.containsKey(o.getId())) {
+                    refundCount++;
+                    refundAmount += amt;
+                    if (agg != null) { agg.refundCount++; agg.refundAmount += amt; }
+                }
+                continue;
             }
+            // SUCCESS / PARTIAL_REFUNDED 均算成功交易，金额用原订单实付
+            successCount++;
+            paidAmount += amt;
+            if (agg != null) { agg.orderCount++; agg.paidAmount += amt; }
+            String method = o.getPayMethod() == null ? "UNKNOWN" : o.getPayMethod();
+            methodAgg.computeIfAbsent(method, k -> new DayAgg()).add(1, amt);
         }
 
         List<DailyVo> daily = new ArrayList<>();
