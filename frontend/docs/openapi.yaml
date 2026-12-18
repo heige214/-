@@ -2680,6 +2680,23 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
 
+  /admin/dashboard:
+    get:
+      tags: [工作台]
+      summary: 管理后台工作台概览（真实库统计，按当前管理员上下文取租户）
+      x-required-permission: report:view
+      responses:
+        "200":
+          description: 成功，data 为 AdminDashboardOverview
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminDashboardOverview" }
+
   /admin/members:
     get:
       tags: [会员与商品]
@@ -3203,6 +3220,45 @@ components:
             properties:
               label: { type: string }
               amount: { type: integer, format: int64 }
+
+    AdminDashboardOverview:
+      type: object
+      description: 管理后台工作台概览（GET /admin/dashboard；金额单位分，时间 yyyy-MM-dd HH:mm:ss）
+      properties:
+        today: { type: string, example: "2026-12-17" }
+        generatedAt: { type: string, example: "2026-12-17 19:30:00" }
+        user:
+          type: object
+          properties:
+            id: { type: string }
+            username: { type: string }
+            name: { type: string }
+            phone: { type: string }
+            portal: { type: string, enum: [ADMIN, STORE] }
+            roles: { type: array, items: { type: string } }
+            tenantId: { type: string }
+            storeId: { type: string }
+            storeName: { type: string }
+            lastLoginAt: { type: string }
+        kpi:
+          type: object
+          properties:
+            todayOrderCount: { type: integer, description: 今日成功订单数 }
+            todayPaidAmount: { type: integer, format: int64, description: 今日实收金额，单位分 }
+            todayRefundCount: { type: integer, description: 今日退款单数 }
+            todayRefundAmount: { type: integer, format: int64, description: 今日退款金额，单位分 }
+            storeCount: { type: integer, description: 门店数 }
+            productCount: { type: integer, description: 商品数 }
+            memberCount: { type: integer, description: 有效会员数 }
+            terminalCount: { type: integer, description: 终端设备数 }
+        todo:
+          type: object
+          description: 待办占位（对应模块尚未接入时返回 0）
+          properties:
+            pendingTransferApprovals: { type: integer, description: 待审批转账 }
+            pendingRefundReviews: { type: integer, description: 待复核退款 }
+            activeRiskAlerts: { type: integer, description: 待处理预警 }
+
     AdminMemberItem:
       type: object
       description: 管理后台会员列表项（GET /admin/members；金额单位分）
