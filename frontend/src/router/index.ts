@@ -3,6 +3,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { hasAccess, isManager } from '@/api/auth'
 import DashboardView from '@/views/admin/DashboardView.vue'
 import ModuleView from '@/views/admin/ModuleView.vue'
+import MemberProductView from '@/views/admin/MemberProductView.vue'
 import CashierView from '@/views/store/CashierView.vue'
 import StoreFlowView from '@/views/store/StoreFlowView.vue'
 import StoreMemberView from '@/views/store/StoreMemberView.vue'
@@ -62,7 +63,7 @@ export const storePages: StorePage[] = [
 const adminChildren: RouteRecordRaw[] = adminModules.map((m, i) => ({
   path: i === 0 ? '' : m.key,
   name: `admin-${m.key}`,
-  component: i === 0 ? DashboardView : ModuleView,
+  component: i === 0 ? DashboardView : m.key === 'member' ? MemberProductView : ModuleView,
   meta: { title: m.label, menuKey: m.key },
 }))
 
