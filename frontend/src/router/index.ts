@@ -7,6 +7,7 @@ import TransactionView from '@/views/admin/TransactionView.vue'
 import ReportView from '@/views/admin/ReportView.vue'
 import MemberProductView from '@/views/admin/MemberProductView.vue'
 import FlowView from '@/views/admin/FlowView.vue'
+import StoreTerminalView from '@/views/admin/StoreTerminalView.vue'
 import CashierView from '@/views/store/CashierView.vue'
 import StoreFlowView from '@/views/store/StoreFlowView.vue'
 import StoreMemberView from '@/views/store/StoreMemberView.vue'
@@ -31,7 +32,7 @@ export const adminModules: AdminModule[] = [
   { key: 'split', no: 4, label: '账户与分账', icon: '⦀', permission: 'split:rule:view' },
   { key: 'settlement', no: 5, label: '清结算中心', icon: '▣', permission: 'settle:report' },
   { key: 'transfer', no: 6, label: '转账付款', icon: '⇄', permission: 'transfer:view' },
-  { key: 'store', no: 7, label: '门店与终端', icon: '⌂', permission: 'org:store:member:view' },
+  { key: 'store', no: 7, label: '门店与终端', icon: '⌂', permission: 'store:info:list' },
   { key: 'member', no: 8, label: '会员与商品', icon: '☷', permission: 'member:info:view' },
   { key: 'report', no: 9, label: '报表分析', icon: '▥', permission: 'report:view' },
   { key: 'risk', no: 10, label: '风控预警', icon: '⛨', permission: 'risk:rule:edit' },
@@ -69,6 +70,7 @@ const adminPageComponents: Record<string, Component> = {
   report: ReportView,
   member: MemberProductView,
   flow: FlowView,
+  store: StoreTerminalView,
 }
 
 const adminChildren: RouteRecordRaw[] = adminModules.map((m, i) => ({

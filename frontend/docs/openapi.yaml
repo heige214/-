@@ -2880,6 +2880,149 @@ paths:
             text/csv:
               schema: { type: string }
 
+  /admin/stores:
+    get:
+      tags: [门店与终端]
+      summary: 管理后台门店分页查询（按当前管理员租户隔离）
+      x-required-permission: store:info:list
+      parameters:
+        - name: keyword
+          in: query
+          description: 门店编码 / 名称
+          schema: { type: string }
+        - name: status
+          in: query
+          description: 门店状态
+          schema: { type: string, enum: [OPEN, CLOSED, SUSPENDED] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminStorePage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminStorePage" }
+
+  /admin/stores/{id}:
+    get:
+      tags: [门店与终端]
+      summary: 门店详情（含订单记录数 / 成员数 / 设备数）
+      x-required-permission: store:info:list
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 AdminStoreDetail；门店不存在返回业务错误 30000
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminStoreDetail" }
+
+  /admin/stores/{id}/members:
+    get:
+      tags: [门店与终端]
+      summary: 门店成员分页查询（store_members + sys_user）
+      x-required-permission: org:store:member:view
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminStoreMemberPage；门店不存在返回业务错误 30000
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminStoreMemberPage" }
+
+  /admin/devices:
+    get:
+      tags: [门店与终端]
+      summary: 终端设备分页查询（terminals + stores.name；type 保留原码由前端映射）
+      x-required-permission: device:view
+      parameters:
+        - name: keyword
+          in: query
+          description: 设备名称 / 编号
+          schema: { type: string }
+        - name: storeId
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [ONLINE, OFFLINE] }
+        - name: type
+          in: query
+          schema: { type: string, enum: [POS, QRCODE, TABLET, PRINTER] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminDevicePage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminDevicePage" }
+
+  /admin/devices/{id}/events:
+    get:
+      tags: [门店与终端]
+      summary: 设备事件列表（按时间倒序）
+      x-required-permission: device:view
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 AdminTerminalEvent 数组；设备不存在返回业务错误 30031
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminTerminalEvent" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3434,3 +3577,102 @@ components:
         methods:
           type: array
           items: { $ref: "#/components/schemas/AdminReportMethod" }
+
+    AdminStoreItem:
+      type: object
+      description: 管理后台门店列表项（GET /admin/stores；金额单位分）
+      properties:
+        id: { type: string }
+        code: { type: string }
+        name: { type: string }
+        type: { type: string, description: DIRECT 直营 / FRANCHISE 加盟 }
+        address: { type: string }
+        regionId: { type: string }
+        status: { type: string, enum: [OPEN, CLOSED, SUSPENDED] }
+        soldOutDate: { type: string, description: 今日售罄日期 yyyy-MM-dd }
+        todayAmount: { type: integer, format: int64, description: 当日营业额，单位分 }
+        createdAt: { type: string }
+
+    AdminStorePage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminStoreItem" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminStoreDetail:
+      type: object
+      description: 门店详情（GET /admin/stores/{id}）
+      properties:
+        id: { type: string }
+        code: { type: string }
+        name: { type: string }
+        type: { type: string }
+        address: { type: string }
+        regionId: { type: string }
+        status: { type: string, enum: [OPEN, CLOSED, SUSPENDED] }
+        soldOutDate: { type: string }
+        todayAmount: { type: integer, format: int64, description: 当日营业额，单位分 }
+        createdAt: { type: string }
+        orderCount: { type: integer, description: 该门店订单记录数 }
+        memberCount: { type: integer, description: 门店成员数 }
+        deviceCount: { type: integer, description: 门店终端设备数 }
+
+    AdminStoreMemberItem:
+      type: object
+      description: 门店成员项（GET /admin/stores/{id}/members）
+      properties:
+        userId: { type: string }
+        userName: { type: string, description: 登录账号（sys_user.username） }
+        realName: { type: string }
+        phone: { type: string }
+        inStoreRole: { type: string, enum: [MANAGER, CLERK] }
+        status: { type: integer, description: 1 启用 / 0 停用 }
+        createdAt: { type: string }
+
+    AdminStoreMemberPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminStoreMemberItem" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminDeviceItem:
+      type: object
+      description: 终端设备项（GET /admin/devices）；type 原码 POS / QRCODE / TABLET / PRINTER
+      properties:
+        id: { type: string }
+        storeId: { type: string }
+        storeName: { type: string }
+        name: { type: string }
+        type: { type: string }
+        code: { type: string }
+        status: { type: string, enum: [ONLINE, OFFLINE, DISABLED] }
+        lastHeartbeatAt: { type: string }
+        createdAt: { type: string }
+
+    AdminDevicePage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminDeviceItem" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminTerminalEvent:
+      type: object
+      description: 设备事件项（GET /admin/devices/{id}/events）
+      properties:
+        id: { type: string }
+        eventType: { type: string, description: ALERT / STATUS_CHANGE / HEARTBEAT_LOST }
+        level: { type: string, description: INFO / WARN / ERROR }
+        detail: { type: string }
+        createdAt: { type: string }
