@@ -235,7 +235,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { can } from '@/api/auth'
 import {
-  listOrders, getOrderDetail, getOrderEvents, listRefunds, refund, yuan,
+  listOrders, getOrderDetail, getOrderEvents, listRefunds, refund, exportOrdersCsv, yuan,
   type OrderQuery, type OrderListItem, type OrderDetail, type EventRecord, type RefundRecord, type Overview,
 } from '@/api/adminOrders'
 
@@ -312,18 +312,16 @@ function resetFilter() {
 async function exportCsv() {
   exporting.value = true
   try {
-    const res = await listOrders({ ...query, page: 1, pageSize: 200 })
-    const header = ['订单号', '门店', '支付方式', '支付金额(分)', '手续费(分)', '状态', '分账状态', '创建时间']
-    const lines = res.list.map((r) => [r.orderNo, r.storeName, payMethodName(r.payMethod), r.paidAmount, r.feeAmount, r.status, r.splitStatus, r.createdAt]
-      .map((x) => `"${String(x ?? '').replace(/"/g, '""')}"`).join(','))
-    const blob = new Blob(['\ufeff' + header.join(',') + '\n' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
+    // 走后端按当前筛选条件全量生成，服务端强制校验权限与数据范围，不受分页条数限制
+    const csv = await exportOrdersCsv({ ...query })
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
     a.download = `交易中心明细_${new Date().toISOString().slice(0, 10)}.csv`
     a.click()
     URL.revokeObjectURL(url)
-    ElMessage.success(`已导出 ${res.list.length} 条`)
+    ElMessage.success('已按当前筛选条件导出全部订单明细')
   } catch (e: any) {
     ElMessage.error(e?.message || '导出失败')
   } finally {

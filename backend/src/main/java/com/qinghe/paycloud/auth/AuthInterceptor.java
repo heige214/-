@@ -33,6 +33,12 @@ public class AuthInterceptor implements org.springframework.web.servlet.HandlerI
         if (headerPortal != null && !headerPortal.isBlank() && !headerPortal.equalsIgnoreCase(portal)) {
             return deny(response, ErrorCode.PORTAL_MISMATCH, "X-Portal 与令牌端不匹配");
         }
+        // 管理后台接口强制 ADMIN 端：门店（STORE）令牌即使持有相同权限点也不得访问 /api/v1/admin/**，
+        // 防止门店 token 越端调用后台退款等资金接口。统一在拦截器拦截，覆盖所有后台接口（含后续新增）。
+        String path = request.getRequestURI();
+        if (path != null && path.startsWith("/api/v1/admin/") && !"ADMIN".equalsIgnoreCase(portal)) {
+            return deny(response, ErrorCode.PORTAL_MISMATCH, "仅管理后台可访问");
+        }
         AuthContext.set(ctx);
         return true;
     }
