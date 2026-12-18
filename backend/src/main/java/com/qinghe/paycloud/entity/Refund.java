@@ -8,6 +8,7 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/** 退款单：对应 refunds 表。交易中心只读列表 + 发起退款时写入。 */
 @Data
 @TableName("refunds")
 public class Refund {

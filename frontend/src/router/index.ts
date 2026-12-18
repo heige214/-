@@ -3,6 +3,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { hasAccess, isManager } from '@/api/auth'
 import DashboardView from '@/views/admin/DashboardView.vue'
 import ModuleView from '@/views/admin/ModuleView.vue'
+import TransactionView from '@/views/admin/TransactionView.vue'
 import ReportView from '@/views/admin/ReportView.vue'
 import MemberProductView from '@/views/admin/MemberProductView.vue'
 import CashierView from '@/views/store/CashierView.vue'
@@ -63,6 +64,7 @@ export const storePages: StorePage[] = [
 
 /** 已落地的后台模块组件（其余仍走占位 ModuleView）。新增模块只在此追加，不改 adminModules 菜单定义。 */
 const adminPageComponents: Record<string, Component> = {
+  transaction: TransactionView,
   report: ReportView,
   member: MemberProductView,
 }
