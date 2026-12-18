@@ -33,12 +33,16 @@ public class AdminOrderService {
     private final RefundMapper refundMapper;
     private final OrderEventMapper eventMapper;
     private final SplitRecordMapper splitMapper;
+    private final MemberLogMapper memberLogMapper;
     private final AuditService auditService;
+
+    /** 单笔退款阈值：超过 500 元须走 refund:approve 复核（R7）。 */
+    private static final long REFUND_APPROVE_THRESHOLD = 50000L;
 
     public AdminOrderService(StoreOrderMapper orderMapper, OrderItemMapper orderItemMapper,
                              MemberMapper memberMapper, StoreStaffMapper staffMapper, StoreMapper storeMapper,
                              PaymentMapper paymentMapper, RefundMapper refundMapper, OrderEventMapper eventMapper,
-                             SplitRecordMapper splitMapper, AuditService auditService) {
+                             SplitRecordMapper splitMapper, MemberLogMapper memberLogMapper, AuditService auditService) {
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
         this.memberMapper = memberMapper;
@@ -48,6 +52,7 @@ public class AdminOrderService {
         this.refundMapper = refundMapper;
         this.eventMapper = eventMapper;
         this.splitMapper = splitMapper;
+        this.memberLogMapper = memberLogMapper;
         this.auditService = auditService;
     }
 
@@ -96,34 +101,33 @@ public class AdminOrderService {
         Map<String, String> memberNames = mapNames(memberMapper, Member::getId, Member::getName, memberIds);
         Set<String> staffIds = rows.stream().map(StoreOrder::getCashierId).filter(Objects::nonNull).collect(Collectors.toSet());
         Map<String, String> staffNames = mapNames(staffMapper, StoreStaff::getId, StoreStaff::getName, staffIds);
-        // 退款单号集合：用于推导 REFUNDED 状态（订单状态仍是 SUCCESS 时）
-        Set<String> refundedOrderIds = refundMapper.selectList(new LambdaQueryWrapper<Refund>()
-                        .select(Refund::getOrderId))
-                .stream().map(Refund::getOrderId).collect(Collectors.toSet());
+        // 按订单汇总实际退款额：用于退款状态展示与概览金额（部分退款只算已退部分）
+        Map<String, Long> refundByOrder = refundMapper.selectList(new LambdaQueryWrapper<Refund>())
+                .stream().collect(Collectors.groupingBy(Refund::getOrderId,
+                        Collectors.summingLong(r -> nvl(r.getAmount()))));
 
         List<OrderListItemVo> list = new ArrayList<>(rows.size());
         for (StoreOrder o : rows) {
+            long refunded = refundByOrder.getOrDefault(o.getId(), 0L);
             list.add(new OrderListItemVo(
                     o.getId(), o.getOrderNo(), null,
                     storeNames.getOrDefault(o.getStoreId(), o.getStoreId()),
-                    o.getId(), payMethod(o.getPayMethod()),
+                    null, payMethod(o.getPayMethod()),   // channelId：StoreOrder 无此字段，返回 null 而非误传订单 id
                     nvl(o.getSubtotal()), nvl(o.getDiscount()), nvl(o.getAmount()), feeOf(o),
-                    displayStatus(o.getStatus(), refundedOrderIds.contains(o.getId())),
-                    splitStatus(refundedOrderIds.contains(o.getId())),
+                    displayStatus(o.getStatus(), refunded, nvl(o.getAmount())),
+                    splitStatus(refunded > 0),
                     o.getMemberId() == null ? null : memberNames.get(o.getMemberId()),
                     staffNames.getOrDefault(o.getCashierId(), null),
                     TimeUtil.fmt(o.getCreatedAt())
             ));
         }
 
-        // 概览：对当前筛选条件下的全量做统计（不分页）
+        // 概览：对当前筛选条件下的全量做统计（不分页）；退款金额按 refunds 实际合计
         long totalCount = all.size();
         long totalAmount = all.stream().mapToLong(o -> nvl(o.getAmount())).sum();
-        long refundCount = all.stream().filter(o -> "REFUNDED".equals(o.getStatus())
-                || refundedOrderIds.contains(o.getId())).count();
-        long refundAmount = all.stream().filter(o -> "REFUNDED".equals(o.getStatus())
-                        || refundedOrderIds.contains(o.getId()))
-                .mapToLong(o -> nvl(o.getAmount())).sum();
+        long refundCount = refundByOrder.keySet().stream().filter(all.stream()
+                .map(StoreOrder::getId).collect(Collectors.toSet())::contains).count();
+        long refundAmount = all.stream().mapToLong(o -> refundByOrder.getOrDefault(o.getId(), 0L)).sum();
         return new OrderListVo(list, totalCount, new OverviewVo(totalCount, totalAmount, refundCount, refundAmount));
     }
 
@@ -169,7 +173,7 @@ public class AdminOrderService {
         long refundedAmount = refunds.stream().mapToLong(r -> nvl(r.getAmount())).sum();
         long refundableAmount = Math.max(0, nvl(o.getAmount()) - refundedAmount);
         return new OrderDetailVo(
-                o.getId(), o.getOrderNo(), null, storeName, o.getId(), payMethod(o.getPayMethod()),
+                o.getId(), o.getOrderNo(), null, storeName, null, payMethod(o.getPayMethod()),
                 nvl(o.getSubtotal()), nvl(o.getDiscount()), receivable(o), feeOf(o), nvl(o.getAmount()),
                 refundableAmount, refundedAmount,
                 o.getStatus(), memberName, cashierName,
@@ -217,15 +221,21 @@ public class AdminOrderService {
     }
 
     /**
-     * 发起退款（记账式）：在订单详情内触发。
+     * 发起退款（记账式）：在订单详情内触发。资金闭环与门店端一致。
      * 规则：仅 SUCCESS/PARTIAL_REFUNDED 可退；金额 ≤ 剩余可退余额；支持多次部分退款累计到全额；
-     * 按原分账规则生成负向冲销记录；退满置 REFUNDED、部分置 PARTIAL_REFUNDED；写审计 + 风控频次检查。
-     * 资金动作权限由 Controller @RequirePermission("refund:initiate") 强制。
+     * R7：单笔 > 500 元须持 refund:approve 复核权限，否则拒绝；
+     * 按原分账规则生成负向冲销记录；支付单置 REFUNDED；BALANCE 原路退回余额并写流水；
+     * 写 REFUND 订单事件；退满置 REFUNDED、部分置 PARTIAL_REFUNDED；写审计 + 风控频次检查。
+     * 并发：SELECT ... FOR UPDATE 锁订单行，避免并发请求同时通过余额校验造成超退。
+     * 资金动作权限由 Controller @RequirePermission("refund:initiate") + 拦截器 portal 校验强制。
      */
     @Transactional
     public RefundResultVo refund(RefundReq req) {
         if (req == null || !notBlank(req.orderId())) throw new BizException(ErrorCode.FORBIDDEN, "订单ID不能为空");
-        StoreOrder o = orderMapper.selectById(req.orderId());
+        StoreStaff current = AuthContext.require();
+
+        // 行锁：锁住订单行后再算余额，避免并发超退（租户由拦截器注入）
+        StoreOrder o = orderMapper.selectForUpdate(req.orderId());
         if (o == null) throw new BizException(ErrorCode.FORBIDDEN, "订单不存在");
         assertStoreScope(o.getStoreId());
         String st = o.getStatus() == null ? "" : o.getStatus();
@@ -243,22 +253,32 @@ public class AdminOrderService {
         if (amount <= 0 || amount > remain) {
             throw new BizException(ErrorCode.FORBIDDEN, "退款金额必须大于0且不超过剩余可退余额（" + remain + "分）");
         }
+        // R7：单笔超过 500 元须复核权限（财务总监/CFO/超管持 refund:approve）
+        if (amount > REFUND_APPROVE_THRESHOLD && !current.hasPermission("refund:approve")) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "单笔退款超过 500 元须由具备退款复核权限的财务人员操作（refund:approve）");
+        }
 
-        StoreStaff current = AuthContext.require();
         LocalDateTime now = LocalDateTime.now();
+        String reason = notBlank(req.reason()) ? req.reason().trim() : "后台发起退款";
+        boolean full = alreadyRefunded + amount >= paid;
+        String finalOrderStatus = full ? "REFUNDED" : "PARTIAL_REFUNDED";
+
+        // 1. 退款单：状态统一 DONE（v1.3 schema 约定），记录复核人（超额退款由复核权限操作）
         Refund r = new Refund();
         r.setId(TimeUtil.newId("RF"));
         r.setTenantId(current.getTenantId());
         r.setOrderId(o.getId());
         r.setStoreId(o.getStoreId());
         r.setAmount(amount);
-        r.setReason(req.reason());
-        r.setStatus("SUCCESS");
+        r.setReason(reason);
+        r.setStatus("DONE");
         r.setOperatorId(current.getId());
+        if (amount > REFUND_APPROVE_THRESHOLD) r.setApproverId(current.getId());
         r.setCreatedAt(now);
         refundMapper.insert(r);
 
-        // 按原分账规则冲销：对每条原分账记录生成负向记录（金额取负、状态 REVERSED），实现记账式回冲
+        // 2. 按原分账规则冲销：对每条原分账记录生成负向记录（金额取负、状态 REVERSED）
         List<SplitRecord> originals = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
                 .eq(SplitRecord::getOrderId, o.getId()));
         for (SplitRecord src : originals) {
@@ -276,34 +296,124 @@ public class AdminOrderService {
             splitMapper.insert(rev);
         }
 
-        // 更新订单状态：退满 REFUNDED，否则 PARTIAL_REFUNDED
-        long newRefunded = alreadyRefunded + amount;
+        // 3. 支付单置 REFUNDED（存在支付记录时）
+        List<Payment> payments = paymentMapper.selectList(new LambdaQueryWrapper<Payment>()
+                .eq(Payment::getOrderId, o.getId()));
+        for (Payment p : payments) {
+            p.setStatus("REFUNDED");
+            paymentMapper.updateById(p);
+        }
+
+        // 4. 储值支付原路退回余额 + 写 wallet 流水（与门店端 refund 一致）
+        if ("BALANCE".equals(o.getPayMethod()) && o.getMemberId() != null) {
+            Member member = memberMapper.selectById(o.getMemberId());
+            if (member != null) {
+                long balanceAfter = nvl(member.getBalance()) + amount;
+                member.setBalance(balanceAfter);
+                memberMapper.updateById(member);
+                MemberLog log = new MemberLog();
+                log.setId(TimeUtil.newId("ml"));
+                log.setTenantId(current.getTenantId());
+                log.setStoreId(o.getStoreId());
+                log.setMemberId(member.getId());
+                log.setType("REFUND_REVERSE");
+                log.setAmount(amount);
+                log.setBalanceAfter(balanceAfter);
+                log.setOrderId(o.getId());
+                log.setOperatorId(current.getId());
+                log.setIdempotencyKey("REFUND:" + r.getId());
+                log.setCreatedAt(now);
+                memberLogMapper.insert(log);
+            }
+        }
+
+        // 5. 订单状态：退满 REFUNDED，否则 PARTIAL_REFUNDED
+        // 注：refund_at/refund_by/refund_reason 在 StoreOrder 为 exist=false（库表无这些列），
+        // 退款操作人与时间改由 order_events 的 REFUND 事件承载，避免误导。
         StoreOrder upd = new StoreOrder();
         upd.setId(o.getId());
-        upd.setStatus(newRefunded >= paid ? "REFUNDED" : "PARTIAL_REFUNDED");
+        upd.setStatus(finalOrderStatus);
         orderMapper.updateById(upd);
 
-        // 风控检查：近 1 小时该操作人退款次数 ≥5 视为频次异常，写事件留痕（只标记预警，不动资金）
+        // 6. 订单事件：REFUND 留痕（金额、退款单号、状态）
+        OrderEvent ev = new OrderEvent();
+        ev.setId(TimeUtil.newId("EV"));
+        ev.setTenantId(current.getTenantId());
+        ev.setOrderId(o.getId());
+        ev.setEventType("REFUND");
+        ev.setStatusCode(full ? "REFUNDED" : "PARTIAL_REFUNDED");
+        ev.setDescription("退款 " + amount + " 分，退款单 " + r.getId() + "，操作人 " + current.getId());
+        ev.setCreatedAt(now);
+        eventMapper.insert(ev);
+
+        // 7. 风控检查：近 1 小时该操作人退款次数 ≥5 视为频次异常，写事件留痕（只标记预警，不动资金）
         long recent = refundMapper.selectCount(new LambdaQueryWrapper<Refund>()
                 .eq(Refund::getOperatorId, current.getId())
                 .ge(Refund::getCreatedAt, now.minusHours(1)));
         if (recent >= 5) {
-            OrderEvent ev = new OrderEvent();
-            ev.setId(TimeUtil.newId("EV"));
-            ev.setTenantId(current.getTenantId());
-            ev.setOrderId(o.getId());
-            ev.setEventType("REFUND_FREQUENCY_ALERT");
-            ev.setStatusCode("WARN");
-            ev.setDescription("操作人 " + current.getId() + " 近1小时退款 " + recent + " 笔，频次异常");
-            ev.setCreatedAt(now);
-            eventMapper.insert(ev);
+            OrderEvent alert = new OrderEvent();
+            alert.setId(TimeUtil.newId("EV"));
+            alert.setTenantId(current.getTenantId());
+            alert.setOrderId(o.getId());
+            alert.setEventType("REFUND_FREQUENCY_ALERT");
+            alert.setStatusCode("WARN");
+            alert.setDescription("操作人 " + current.getId() + " 近1小时退款 " + recent + " 笔，频次异常");
+            alert.setCreatedAt(now);
+            eventMapper.insert(alert);
         }
 
         auditService.record("refund:initiate", "order", o.getId(),
-                Map.of("refundId", r.getId(), "amount", amount, "reason", req.reason() == null ? "" : req.reason(),
-                        "operatorId", current.getId(), "afterStatus", upd.getStatus()));
+                Map.of("refundId", r.getId(), "amount", amount, "reason", reason,
+                        "operatorId", current.getId(), "afterStatus", finalOrderStatus));
         return new RefundResultVo(r.getId(), amount, r.getStatus(),
-                newRefunded >= paid ? "全额退款成功" : "部分退款成功，剩余可退 " + (paid - newRefunded) + " 分");
+                full ? "全额退款成功" : "部分退款成功，剩余可退 " + (paid - alreadyRefunded - amount) + " 分");
+    }
+
+    /** 按筛选条件导出全量订单明细 CSV（不受分页限制），并写审计。权限由 Controller 复用 transaction:order:view 强制。 */
+    public String exportOrdersCsv(OrderQuery q) {
+        StoreStaff current = AuthContext.require();
+        OrderQuery query = q == null ? new OrderQuery(null, null, null, null, null, null, null, null, null, null, 1, 20) : q;
+
+        LambdaQueryWrapper<StoreOrder> w = new LambdaQueryWrapper<>();
+        String kw = blankToNull(query.keyword());
+        if (kw != null) w.and(x -> x.like(StoreOrder::getOrderNo, kw).or().like(StoreOrder::getId, kw));
+        if (notBlank(query.status())) applyStatus(w, query.status());
+        if (notBlank(query.method())) w.eq(StoreOrder::getPayMethod, query.method().toUpperCase());
+        if (notBlank(query.storeId())) w.eq(StoreOrder::getStoreId, query.storeId());
+        LocalDateTime start = parseStart(query.startDate());
+        LocalDateTime end = parseEnd(query.endDate());
+        if (start != null) w.ge(StoreOrder::getCreatedAt, start);
+        if (end != null) w.le(StoreOrder::getCreatedAt, end);
+        if (query.minAmount() != null) w.ge(StoreOrder::getAmount, query.minAmount());
+        if (query.maxAmount() != null) w.le(StoreOrder::getAmount, query.maxAmount());
+        if (isStoreManagerOnly(current)) w.eq(StoreOrder::getStoreId, current.getStoreId());
+        w.orderByDesc(StoreOrder::getCreatedAt);
+
+        List<StoreOrder> all = orderMapper.selectList(w);
+        Map<String, Long> refundByOrder = refundMapper.selectList(new LambdaQueryWrapper<Refund>())
+                .stream().collect(Collectors.groupingBy(Refund::getOrderId,
+                        Collectors.summingLong(r -> nvl(r.getAmount()))));
+        Map<String, String> storeNames = mapNames(storeMapper, Store::getId, Store::getName,
+                all.stream().map(StoreOrder::getStoreId).filter(Objects::nonNull).collect(Collectors.toSet()));
+
+        StringBuilder sb = new StringBuilder("\ufeff订单号,门店,支付方式,支付金额(分),手续费(分),状态,分账状态,创建时间\n");
+        for (StoreOrder o : all) {
+            long refunded = refundByOrder.getOrDefault(o.getId(), 0L);
+            String[] cols = {
+                    o.getOrderNo(), storeNames.getOrDefault(o.getStoreId(), o.getStoreId()),
+                    payMethod(o.getPayMethod()), String.valueOf(nvl(o.getAmount())), String.valueOf(feeOf(o)),
+                    displayStatus(o.getStatus(), refunded, nvl(o.getAmount())),
+                    splitStatus(refunded > 0), TimeUtil.fmt(o.getCreatedAt())
+            };
+            for (int i = 0; i < cols.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append('"').append(cols[i] == null ? "" : cols[i].replace("\"", "\"\"")).append('"');
+            }
+            sb.append('\n');
+        }
+        auditService.record("ORDER_EXPORT", "order", "list",
+                Map.of("count", all.size(), "operatorId", current.getId()));
+        return sb.toString();
     }
 
     // ---- 内部工具 ----
@@ -311,7 +421,9 @@ public class AdminOrderService {
     private void applyStatus(LambdaQueryWrapper<StoreOrder> w, String status) {
         switch (status) {
             case "SUCCESS" -> w.eq(StoreOrder::getStatus, "SUCCESS");
-            case "REFUNDED" -> w.eq(StoreOrder::getStatus, "REFUNDED");
+            // 已退款页签涵盖全额与部分退款；历史数据订单状态可能仍为 SUCCESS 但有退款单，由 displayStatus 兜底展示
+            case "REFUNDED" -> w.in(StoreOrder::getStatus, "REFUNDED", "PARTIAL_REFUNDED");
+            case "PARTIAL_REFUNDED" -> w.eq(StoreOrder::getStatus, "PARTIAL_REFUNDED");
             case "FAILED", "ABNORMAL" -> w.eq(StoreOrder::getStatus, status);
             case "PENDING_SPLIT" -> w.eq(StoreOrder::getStatus, "SUCCESS");
             default -> { }
@@ -331,8 +443,10 @@ public class AdminOrderService {
                 && "STORE".equals(current.getPortal());
     }
 
-    private String displayStatus(String status, boolean refunded) {
-        if (refunded) return "REFUNDED";
+    private String displayStatus(String status, long refunded, long paid) {
+        if ("REFUNDED".equals(status) || "PARTIAL_REFUNDED".equals(status)) return status;
+        // 历史数据：订单状态仍 SUCCESS 但有退款单时，按已退金额推导展示状态
+        if (refunded > 0) return refunded >= paid ? "REFUNDED" : "PARTIAL_REFUNDED";
         return status == null ? "" : status;
     }
 
@@ -368,14 +482,14 @@ public class AdminOrderService {
 
     private LocalDateTime parseStart(String s) {
         if (!notBlank(s)) return null;
-        try { return LocalDateTime.parse(s + "T00:00:00"); }
-        catch (Exception e) { return null; }
+        try { return LocalDateTime.parse(s.trim() + "T00:00:00"); }
+        catch (Exception e) { throw new BizException(ErrorCode.BAD_REQUEST, "startDate 日期格式非法，应为 yyyy-MM-dd"); }
     }
 
     private LocalDateTime parseEnd(String s) {
         if (!notBlank(s)) return null;
-        try { return LocalDateTime.parse(s + "T23:59:59"); }
-        catch (Exception e) { return null; }
+        try { return LocalDateTime.parse(s.trim() + "T23:59:59"); }
+        catch (Exception e) { throw new BizException(ErrorCode.BAD_REQUEST, "endDate 日期格式非法，应为 yyyy-MM-dd"); }
     }
 
     @SuppressWarnings("unchecked")

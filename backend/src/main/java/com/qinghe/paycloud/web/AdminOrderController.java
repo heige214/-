@@ -4,6 +4,7 @@ import com.qinghe.paycloud.auth.RequirePermission;
 import com.qinghe.paycloud.common.Result;
 import com.qinghe.paycloud.dto.AdminOrderDtos.*;
 import com.qinghe.paycloud.service.AdminOrderService;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -55,5 +56,12 @@ public class AdminOrderController {
     @RequirePermission("refund:initiate")
     public Result<RefundResultVo> refund(@RequestBody RefundReq req) {
         return Result.ok(service.refund(req));
+    }
+
+    /** 按当前筛选条件导出全量订单明细 CSV（复用查看权限，服务端全量生成，不受分页限制） */
+    @GetMapping(value = "/orders/export", produces = "text/csv;charset=UTF-8")
+    @RequirePermission("transaction:order:view")
+    public String exportOrders(OrderQuery query) {
+        return service.exportOrdersCsv(query);
     }
 }
